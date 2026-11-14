@@ -8,12 +8,34 @@ from asyncio import create_subprocess_exec
 from fnmatch import fnmatchcase
 from pathlib import Path
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from . import cache, logger, settings
 
 
-def get_artifacts() -> dict[str, str]:
+def _github_get(path: str, permission: str):
+    request = Request(
+        f"{settings.github_api_url.rstrip('/')}/repos/{settings.github_repository}/{path}",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {settings.github_token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    try:
+        with urlopen(request, timeout=30) as response:
+            return json.load(response)
+    except HTTPError as exc:
+        exc.close()
+        raise RuntimeError(
+            f"GitHub artifact lookup failed (HTTP {exc.code}); check {permission} permission"
+        ) from exc
+    except URLError as exc:
+        raise RuntimeError(f"GitHub artifact lookup failed: {exc.reason}") from exc
+
+
+def get_artifacts(release_tag: str | None = None) -> dict[str, str]:
     patterns = list(dict.fromkeys(
         pattern.strip()
         for line in settings.artifact_names.splitlines()
@@ -22,40 +44,31 @@ def get_artifacts() -> dict[str, str]:
     ))
     if not patterns:
         return {}
+    permission = "contents:read" if release_tag is not None else "actions:read"
     if not settings.github_token:
-        raise ValueError("A GitHub token with actions:read permission is required for artifact lookup")
+        raise ValueError(f"A GitHub token with {permission} permission is required for artifact lookup")
 
-    api_url = settings.github_api_url.rstrip("/")
     run_path = f"{settings.github_repository}/actions/runs/{settings.run_id}"
+    if release_tag is not None:
+        if not release_tag:
+            raise ValueError("A release tag is required for release asset lookup")
+        release = _github_get(f"releases/tags/{quote(release_tag, safe='')}", permission)
+        path = f"releases/{release['id']}/assets"
+    else:
+        path = f"actions/runs/{settings.run_id}/artifacts"
     found: dict[str, str] = {}
     page = 1
     while True:
-        request = Request(
-            f"{api_url}/repos/{run_path}/artifacts?per_page=100&page={page}",
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {settings.github_token}",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-        )
-        try:
-            with urlopen(request, timeout=30) as response:
-                artifacts = json.load(response)["artifacts"]
-        except HTTPError as exc:
-            exc.close()
-            raise RuntimeError(
-                f"GitHub artifact lookup failed (HTTP {exc.code}); check actions:read permission"
-            ) from exc
-        except URLError as exc:
-            raise RuntimeError(f"GitHub artifact lookup failed: {exc.reason}") from exc
+        result = _github_get(f"{path}?per_page=100&page={page}", permission)
+        artifacts = result if release_tag is not None else result["artifacts"]
         for artifact in artifacts:
             name = artifact["name"]
             if not artifact.get("expired", False) and any(
                 fnmatchcase(name, pattern) for pattern in patterns
             ):
                 found[name] = (
-                    f"{settings.github_server_url.rstrip('/')}/{run_path}"
-                    f"/artifacts/{artifact['id']}"
+                    artifact["browser_download_url"] if release_tag is not None else
+                    f"{settings.github_server_url.rstrip('/')}/{run_path}/artifacts/{artifact['id']}"
                 )
         if len(artifacts) < 100:
             break
@@ -66,7 +79,8 @@ def get_artifacts() -> dict[str, str]:
         if not any(fnmatchcase(name, pattern) for name in found)
     ]
     if missing:
-        raise ValueError(f"Artifacts not found or expired in this workflow run: {', '.join(missing)}")
+        source = "in this release" if release_tag is not None else "or expired in this workflow run"
+        raise ValueError(f"Artifacts not found {source}: {', '.join(missing)}")
     return {
         name: url
         for pattern in patterns

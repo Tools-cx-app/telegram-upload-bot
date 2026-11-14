@@ -1,8 +1,8 @@
 # Telegram upload bot action
 
 Reusable GitHub Action that sends CI or release information and GitHub Actions
-artifact links to Telegram. It sends a text message without downloading artifacts
-or uploading attachments to Telegram.
+artifact links or release asset links to Telegram. It sends a text message without
+downloading artifacts or uploading attachments to Telegram.
 
 ## Inputs
 
@@ -10,14 +10,15 @@ or uploading attachments to Telegram.
 | --- | --- | --- | --- |
 | `bot-token` | Yes | — | Telegram bot token, usually from `secrets` |
 | `chat-id` | Yes | — | Telegram chat ID, usually from `secrets` |
-| `is-release` | No | `false` | Send a release notification instead of a CI notification |
-| `artifact-names` | No | Empty | Artifact names or glob patterns from the current workflow run, separated by newlines or commas |
+| `is-release` | No | `false` | Send a release notification with release asset links |
+| `artifact-names` | No | Empty | Workflow artifact names (CI) or release asset names (release), including glob patterns, separated by newlines or commas |
 | `tags` | No | Empty | Custom tags to include in CI and release messages, separated by newlines or commas |
-| `github-token` | No | `${{ github.token }}` | GitHub token with `actions: read` permission to look up artifacts |
+| `github-token` | No | `${{ github.token }}` | GitHub token with `actions: read` (CI) or `contents: read` (release) permission |
 
 The previous `files` input has been replaced by `artifact-names`. Pass the names
-used in `actions/upload-artifact`, or patterns matching those names, rather than local file paths. Leave
-`artifact-names` empty to send only commit or release information.
+used in `actions/upload-artifact` for CI or the asset filenames attached to the
+release, or patterns matching those names. Leave `artifact-names` empty to send
+only commit or release information.
 Set `tags` to custom names such as `preview` or `stable`; a leading `#` is optional.
 Tags appear above the CI run link or release detail link.
 
@@ -29,7 +30,8 @@ Create these repository secrets in **Settings → Secrets and variables → Acti
 - `TELEGRAM_CHAT_ID`: target chat or channel ID.
 
 The bot must have permission to send messages to the target chat. Give the
-workflow token `actions: read` permission when using `artifact-names`.
+workflow token `actions: read` permission for CI artifacts or `contents: read`
+permission for release assets when using `artifact-names`.
 
 ## CI notification with artifact links
 
@@ -119,24 +121,20 @@ those jobs using `needs`. The artifacts must belong to the same workflow run.
 
 ## Release notification
 
-Set `is-release` to `true` for a release message. The action uses the release tag
-from the workflow context. Artifact names still refer to GitHub Actions artifacts,
-including in release mode; they do not refer to release assets.
+Set `is-release` to `true` for a release message. The action uses the tag from the
+release event, workflow context, or local Git tags. `artifact-names` matches assets
+attached to that release and links directly to their downloads. Upload the assets
+before running this action; it never falls back to GitHub Actions artifacts.
 
 ```yaml
-- name: Upload artifact
-  uses: actions/upload-artifact@v4
-  with:
-    name: my-app-release
-    path: output/my-app.zip
-
+# Run after publishing the release with my-app.zip attached.
 - name: Send release notification
   uses: Tools-cx-app/telegram-upload-bot@master
   with:
     bot-token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
     chat-id: ${{ secrets.TELEGRAM_CHAT_ID }}
     is-release: "true"
-    artifact-names: my-app-release
+    artifact-names: my-app.zip
 ```
 
 Release messages include the artifact links above the release detail link.
@@ -145,10 +143,11 @@ Release messages include the artifact links above the release detail link.
 
 - Links follow the supplied name/pattern order. Matches within each pattern follow
   GitHub API order; overlapping patterns display each artifact only once.
-- Each name or pattern must match at least one artifact that has not expired;
-  otherwise the action fails before sending the notification.
+- Each name or pattern must match at least one unexpired CI artifact or one asset
+  in the selected release; otherwise the action fails before sending the notification.
 - API failures, including insufficient token permissions, also fail the action.
-- Downloading artifacts requires GitHub sign-in and access to the repository.
-- Links stop working when the artifacts expire or are deleted.
+- CI artifact downloads require GitHub sign-in and repository access; their links
+  stop working when artifacts expire or are deleted. Public release assets can be
+  downloaded without signing in; private release assets require repository access.
 - Commit metadata comes from the current workflow's event payload or local Git
   history.

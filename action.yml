@@ -8,11 +8,11 @@ inputs:
     description: Telegram chat ID
     required: true
   is-release:
-    description: Send a release message instead of a CI message
+    description: Send a release message with release asset links instead of a CI message
     required: false
     default: "false"
   artifact-names:
-    description: Artifact names or glob patterns from this workflow run, separated by newlines or commas
+    description: Names or glob patterns of workflow artifacts (CI) or release assets (is-release), separated by newlines or commas
     required: false
     default: ""
   tags:
@@ -20,7 +20,7 @@ inputs:
     required: false
     default: ""
   github-token:
-    description: 'GitHub token with actions:read permission to look up artifacts'
+    description: 'GitHub token with actions:read (CI artifacts) or contents:read (release assets) permission'
     required: false
     default: ${{ github.token }}
 runs:

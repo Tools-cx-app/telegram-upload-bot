@@ -27,8 +27,8 @@ def _tags_text() -> str:
     return "\n".join(f"#{escape(tag)}" for tag in tags)
 
 
-async def _artifact_section() -> str:
-    artifacts = await to_thread(get_artifacts)
+async def _artifact_section(release_tag: str | None = None) -> str:
+    artifacts = await to_thread(get_artifacts, release_tag)
     if not artifacts:
         return ""
     links = "\n".join(
@@ -39,7 +39,7 @@ async def _artifact_section() -> str:
 
 
 def _release_tag(payload: dict) -> str:
-    tag = settings.github_ref_name or ""
+    tag = payload.get("release", {}).get("tag_name") or settings.github_ref_name or ""
     github_ref = settings.github_ref or ""
     if not tag and github_ref.startswith("refs/tags/"):
         tag = github_ref.removeprefix("refs/tags/")
@@ -69,7 +69,7 @@ async def generate_msg_release() -> str:
     message = TG_MSG_TEMPLATE_RELEASE.format(
         name=escape(name),
         url=escape(url, quote=True),
-        artifacts=await _artifact_section(),
+        artifacts=await _artifact_section(tag),
         tags=_tags_text(),
     )
     logger.info("Generated Telegram release message")
