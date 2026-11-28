@@ -122,9 +122,12 @@ those jobs using `needs`. The artifacts must belong to the same workflow run.
 ## Release notification
 
 Set `is-release` to `true` for a release message. The action uses the tag from the
-release event, workflow context, or local Git tags. `artifact-names` matches assets
-attached to that release and links directly to their downloads. Upload the assets
-before running this action; it never falls back to GitHub Actions artifacts.
+release event, a tag ref, or local Git tags in the workflow checkout. Upload the
+assets to that release before running the action. `artifact-names` matches only
+those assets and links directly to their downloads.
+
+If no tag is available, requesting assets fails the step. Leave `artifact-names`
+empty in that case to send a link to the repository's Releases page.
 
 ```yaml
 # Run after publishing the release with my-app.zip attached.

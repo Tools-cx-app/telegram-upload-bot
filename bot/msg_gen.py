@@ -35,19 +35,21 @@ async def _artifact_section(release_tag: str | None = None) -> str:
         f'<a href="{escape(url, quote=True)}">{escape(name)}</a>'
         for name, url in artifacts.items()
     )
-    return f"Artifacts:\n{links}\n"
+    label = "Release assets" if release_tag is not None else "Artifacts"
+    return f"{label}:\n{links}\n"
 
 
 def _release_tag(payload: dict) -> str:
-    tag = payload.get("release", {}).get("tag_name") or settings.github_ref_name or ""
-    github_ref = settings.github_ref or ""
-    if not tag and github_ref.startswith("refs/tags/"):
-        tag = github_ref.removeprefix("refs/tags/")
-    if not tag:
-        object_name = payload.get("ref", "")
-        if object_name.startswith("refs/tags/"):
-            tag = object_name.removeprefix("refs/tags/")
-    return tag.strip()
+    tag = payload.get("release", {}).get("tag_name")
+    if tag:
+        return tag.strip()
+    refs = (settings.github_ref or "", payload.get("ref") or "")
+    for ref in refs:
+        if ref.startswith("refs/tags/"):
+            return ref.removeprefix("refs/tags/").strip()
+    if any(refs):
+        return ""
+    return (settings.github_ref_name or "").strip()
 
 
 async def generate_msg_release() -> str:
@@ -62,10 +64,9 @@ async def generate_msg_release() -> str:
         tag = (await run_git("describe", "--tags", "--abbrev=0")).strip()
 
     name = tag or "release"
+    url = f"{settings.github_server_url.rstrip('/')}/{repository}/releases"
     if tag:
-        url = f"https://github.com/{repository}/releases/tag/{tag}"
-    else:
-        url = f"https://github.com/{repository}/actions/runs/{settings.run_id}"
+        url += f"/tag/{tag}"
     message = TG_MSG_TEMPLATE_RELEASE.format(
         name=escape(name),
         url=escape(url, quote=True),

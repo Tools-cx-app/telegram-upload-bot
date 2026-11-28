@@ -15,6 +15,7 @@ class TestArtifacts(unittest.TestCase):
     def setUp(self):
         self.settings = SimpleNamespace(
             artifact_names="linux, windows\nlinux",
+            is_release=False,
             github_token="test-token",
             github_api_url="https://api.github.com",
             github_server_url="https://github.com",
@@ -144,9 +145,11 @@ class TestArtifacts(unittest.TestCase):
                 get_artifacts("v1.0.0")
 
     def test_missing_release_tag_fails_without_actions_fallback(self):
+        self.settings.is_release = True
         with patch("bot.gh_helpers.urlopen") as request:
-            with self.assertRaisesRegex(ValueError, "release tag is required"):
-                get_artifacts("")
+            for tag in (None, ""):
+                with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "release tag is required"):
+                    get_artifacts(tag)
         request.assert_not_called()
 
     def test_release_token_permissions(self):
@@ -182,10 +185,11 @@ class TestArtifactMessages(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Build app", message)
 
     async def test_release_mode_sends_release_asset_links(self):
-        settings = Settings(
-            is_release="true", artifact_names="app-*.zip", github_token="test-token",
-            github_repository="test/repo", github_ref_name="main", run_id=42,
-        )
+        with patch.dict("os.environ", {"IS_RELEASE": "true"}):
+            settings = Settings(
+                artifact_names="app-*.zip", github_token="test-token",
+                github_repository="test/repo", github_ref_name="main", run_id=42,
+            )
         payload = {"release": {"tag_name": "v1.0.0"}}
         asset_url = "https://github.com/test/repo/releases/download/v1.0.0/app-linux.zip"
         with patch("bot.settings", settings), patch("bot.msg_gen.settings", settings), patch(
@@ -199,6 +203,7 @@ class TestArtifactMessages(unittest.IsolatedAsyncioTestCase):
             await main()
         message, parse_mode = post_message.call_args.args
         self.assertEqual(parse_mode, "html")
+        self.assertIn("Release assets:", message)
         self.assertIn(f'href="{asset_url}"', message)
         self.assertIn("https://github.com/test/repo/releases/tag/v1.0.0", message)
         self.assertNotIn("/actions/runs/", message)
@@ -222,7 +227,7 @@ class TestArtifactMessages(unittest.IsolatedAsyncioTestCase):
     async def test_custom_tags_are_above_release_detail_link(self):
         with patch("bot.msg_gen.load_event_payload", return_value={}), patch(
             "bot.msg_gen.get_artifacts", return_value={}
-        ), patch("bot.msg_gen.settings", github_ref_name="v1.0.0",
+        ), patch("bot.msg_gen.settings", github_ref="refs/tags/v1.0.0",
                  github_repository="test/repo", tags="preview, stable"):
             message = await generate_msg_release()
         tags = "#preview\n#stable"

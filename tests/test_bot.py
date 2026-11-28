@@ -156,6 +156,13 @@ class TestGitHelpers(unittest.IsolatedAsyncioTestCase):
             mock_cache.git_root = None
             self.assertEqual(await get_git_root(), self.repo)
 
+    async def test_empty_workspace_does_not_use_action_checkout(self):
+        with tempfile.TemporaryDirectory() as workspace, \
+             patch.dict(os.environ, {"GITHUB_WORKSPACE": workspace}), \
+             patch("bot.gh_helpers.cache", git_root=None), \
+             patch.object(Path, "cwd", return_value=self.repo):
+            self.assertIsNone(await get_git_root())
+
 
 class TestMsgGen(unittest.IsolatedAsyncioTestCase):
     def _settings(self, mock_settings, **overrides):
@@ -164,6 +171,7 @@ class TestMsgGen(unittest.IsolatedAsyncioTestCase):
             "github_ref_name": "master",
             "github_ref": "refs/heads/master",
             "github_repository": "test/repo",
+            "github_server_url": "https://github.com",
             "run_no": 42,
             "run_id": 999,
         }
@@ -236,16 +244,25 @@ class TestMsgGen(unittest.IsolatedAsyncioTestCase):
 
     async def test_generate_msg_release_git_tag_fallback(self):
         with patch("bot.msg_gen.load_event_payload", return_value={}), \
-             patch("bot.msg_gen.run_git", AsyncMock(return_value="v2.0.0\n")), \
+             patch("bot.msg_gen.run_git", AsyncMock(return_value="v2.0.0\n")) as git, \
              patch("bot.msg_gen.settings") as mock_settings:
             self._settings(
                 mock_settings,
-                github_ref_name="",
-                github_ref="refs/tags/v2.0.0",
+                github_ref_name="main",
+                github_ref="refs/heads/main",
             )
             msg = await generate_msg_release()
+            git.assert_awaited_once_with("describe", "--tags", "--exact-match", "HEAD")
             self.assertIn("v2.0.0", msg)
             self.assertIn("https://github.com/test/repo/releases/tag/v2.0.0", msg)
+
+    async def test_release_without_tag_or_assets_links_to_releases(self):
+        with patch("bot.msg_gen.load_event_payload", return_value={}), \
+             patch("bot.msg_gen.run_git", AsyncMock(return_value="")), \
+             patch("bot.msg_gen.settings") as mock_settings:
+            self._settings(mock_settings, github_ref_name="", github_ref="")
+            msg = await generate_msg_release()
+        self.assertIn('href="https://github.com/test/repo/releases"', msg)
 
 
 if __name__ == "__main__":

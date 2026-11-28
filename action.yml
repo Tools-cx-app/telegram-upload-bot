@@ -37,6 +37,7 @@ runs:
         PIP_NO_PYTHON_VERSION_WARNING: "1"
     - name: Send Telegram message
       shell: bash
+      working-directory: ${{ github.action_path }}
       run: python -m bot
       env:
         BOT_TOKEN: ${{ inputs.bot-token }}

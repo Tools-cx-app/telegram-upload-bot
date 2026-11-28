@@ -44,12 +44,12 @@ def get_artifacts(release_tag: str | None = None) -> dict[str, str]:
     ))
     if not patterns:
         return {}
-    permission = "contents:read" if release_tag is not None else "actions:read"
+    is_release = release_tag is not None or settings.is_release
+    permission = "contents:read" if is_release else "actions:read"
     if not settings.github_token:
         raise ValueError(f"A GitHub token with {permission} permission is required for artifact lookup")
 
-    run_path = f"{settings.github_repository}/actions/runs/{settings.run_id}"
-    if release_tag is not None:
+    if is_release:
         if not release_tag:
             raise ValueError("A release tag is required for release asset lookup")
         release = _github_get(f"releases/tags/{quote(release_tag, safe='')}", permission)
@@ -60,15 +60,16 @@ def get_artifacts(release_tag: str | None = None) -> dict[str, str]:
     page = 1
     while True:
         result = _github_get(f"{path}?per_page=100&page={page}", permission)
-        artifacts = result if release_tag is not None else result["artifacts"]
+        artifacts = result if is_release else result["artifacts"]
         for artifact in artifacts:
             name = artifact["name"]
             if not artifact.get("expired", False) and any(
                 fnmatchcase(name, pattern) for pattern in patterns
             ):
                 found[name] = (
-                    artifact["browser_download_url"] if release_tag is not None else
-                    f"{settings.github_server_url.rstrip('/')}/{run_path}/artifacts/{artifact['id']}"
+                    artifact["browser_download_url"] if is_release else
+                    f"{settings.github_server_url.rstrip('/')}/{settings.github_repository}/"
+                    f"{path}/{artifact['id']}"
                 )
         if len(artifacts) < 100:
             break
@@ -79,7 +80,7 @@ def get_artifacts(release_tag: str | None = None) -> dict[str, str]:
         if not any(fnmatchcase(name, pattern) for name in found)
     ]
     if missing:
-        source = "in this release" if release_tag is not None else "or expired in this workflow run"
+        source = "in this release" if is_release else "or expired in this workflow run"
         raise ValueError(f"Artifacts not found {source}: {', '.join(missing)}")
     return {
         name: url
@@ -94,8 +95,10 @@ async def get_git_root() -> Path | None:
         return cache.git_root
 
     configured_root = os.environ.get("GITHUB_WORKSPACE")
-    candidates = [Path(configured_root)] if configured_root else []
-    candidates.extend([Path.cwd(), Path(__file__).resolve().parents[3]])
+    if configured_root:
+        candidates = [Path(configured_root)]
+    else:
+        candidates = [Path.cwd(), Path(__file__).resolve().parents[3]]
     for candidate in candidates:
         if await _is_git_worktree(candidate):
             cache.git_root = candidate
