@@ -1,156 +1,93 @@
 # Copyright (C) 2026 meta-magic_mount-rs developers
 # SPDX-License-Identifier: GPL-v3
 
-from asyncio import to_thread
-from html import escape
+from typing import Sequence
+from urllib.parse import quote
 
-from . import logger, settings
-from .config import TG_MSG_TEMPLATE_RELEASE, TG_MSG_TEMPLATE_CI
-from .parsing import parse_git_log
+from telebot import types
+
+from .config import Settings
+from .files import UploadFile
 from .gh_helpers import (
-    get_git_log,
-    load_event_payload,
     get_commits_from_event,
+    get_git_log,
+    get_release_tag,
     get_url_from_event,
+    load_event_payload,
+    repository_url,
     run_git,
-    get_artifacts,
 )
+from .parsing import parse_git_log, split_values
 
 
-def _tags_text() -> str:
-    tags = dict.fromkeys(
-        tag.strip().removeprefix("#")
-        for line in settings.tags.splitlines()
-        for tag in line.split(",")
-        if tag.strip().removeprefix("#")
-    )
-    return "\n".join(f"#{escape(tag)}" for tag in tags)
+def _truncate(value: str, limit: int = 160) -> str:
+    return value if len(value) <= limit else value[:limit - 1] + "…"
 
 
-async def _artifact_section(release_tag: str | None = None) -> str:
-    artifacts = await to_thread(get_artifacts, release_tag)
-    if not artifacts:
-        return ""
-    links = "\n".join(
-        f'<a href="{escape(url, quote=True)}">{escape(name)}</a>'
-        for name, url in artifacts.items()
-    )
-    label = "Release assets" if release_tag is not None else "Artifacts"
-    return f"{label}:\n{links}\n"
+def _link(label: str, url: str) -> types.InputRichBlockParagraph:
+    return types.InputRichBlockParagraph(types.RichTextUrl(label, url))
 
 
-def _release_tag(payload: dict) -> str:
-    tag = payload.get("release", {}).get("tag_name")
+def _tag_blocks(value: str) -> list[types.InputRichBlock]:
+    tags = dict.fromkeys(tag.removeprefix("#").strip() for tag in split_values(value))
+    return [types.InputRichBlockParagraph(f"#{_truncate(tag, 80)}") for tag in tags if tag]
+
+
+def _file_blocks(files: Sequence[UploadFile], threshold: int) -> list[types.InputRichBlock]:
+    documents = [types.InputRichBlockDocument(types.InputMediaDocument(
+        media=file.path.as_uri(), disable_content_type_detection=True,
+    )) for file in files]
+    if len(files) > threshold:
+        return [types.InputRichBlockDetails(
+            summary=f"Files ({len(files)})", blocks=documents, is_open=False,
+        )]
+    return documents
+
+
+def generate_msg_ci(settings: Settings, files: Sequence[UploadFile] = ()) -> types.InputRichMessage:
+    payload = load_event_payload(settings)
+    repo_url = repository_url(settings, payload)
+    before = payload.get("before", "")
+    history = ""
+    if before and set(before) != {"0"} and before != settings.github_sha:
+        history = get_git_log(settings, before, settings.github_sha)
+    if not history:
+        history = "\n".join(get_commits_from_event(payload))
+    if not history and settings.github_sha:
+        history = get_git_log(settings, f"{settings.github_sha}^", settings.github_sha)
+    if not history:
+        history = run_git(settings, "show", "-s", "--format=%h %s", "HEAD").strip()
+    if not history:
+        history = f"{settings.github_sha[:7]} (commit details unavailable)".strip()
+    commit_url = get_url_from_event(payload, settings)
+    if before and set(before) != {"0"} and before != settings.github_sha:
+        commit_url = payload.get("compare") or (
+            f"{repo_url}/compare/{quote(before, safe='')}...{quote(settings.github_sha, safe='')}"
+        )
+    blocks = [
+        types.InputRichBlockParagraph(types.RichTextBold("New push to GitHub")),
+        _link(_truncate(settings.github_repository or "Repository"), repo_url),
+        *_file_blocks(files, settings.fold_threshold),
+        types.InputRichBlockPreformatted(parse_git_log(history, escape_html=False), language="git"),
+        _link("See commit detail", commit_url),
+    ]
+    blocks.extend(_tag_blocks(settings.tags))
+    if settings.run_id:
+        blocks.append(_link(f"#ci_{settings.run_no}", f"{repo_url}/actions/runs/{settings.run_id}"))
+    return types.InputRichMessage(blocks=blocks)
+
+
+def generate_msg_release(settings: Settings, files: Sequence[UploadFile] = ()) -> types.InputRichMessage:
+    payload = load_event_payload(settings)
+    tag = get_release_tag(settings, payload)
+    name = payload.get("release", {}).get("name") or tag or "release"
+    url = f"{repository_url(settings, payload)}/releases"
     if tag:
-        return tag.strip()
-    refs = (settings.github_ref or "", payload.get("ref") or "")
-    for ref in refs:
-        if ref.startswith("refs/tags/"):
-            return ref.removeprefix("refs/tags/").strip()
-    if any(refs):
-        return ""
-    return (settings.github_ref_name or "").strip()
-
-
-async def generate_msg_release() -> str:
-    logger.info("Generating Telegram release message")
-    payload = load_event_payload()
-    repository = payload.get("repository", {}).get(
-        "full_name") or settings.github_repository
-    tag = _release_tag(payload)
-    if not tag:
-        tag = (await run_git("describe", "--tags", "--exact-match", "HEAD")).strip()
-    if not tag:
-        tag = (await run_git("describe", "--tags", "--abbrev=0")).strip()
-
-    name = tag or "release"
-    url = f"{settings.github_server_url.rstrip('/')}/{repository}/releases"
-    if tag:
-        url += f"/tag/{tag}"
-    message = TG_MSG_TEMPLATE_RELEASE.format(
-        name=escape(name),
-        url=escape(url, quote=True),
-        artifacts=await _artifact_section(tag),
-        tags=_tags_text(),
-    )
-    logger.info("Generated Telegram release message")
-    return message
-
-
-def _git_commit_record(message: str) -> str:
-    sha = settings.github_sha[:7]
-    first_line = message.splitlines()[0] if message else "No commit message"
-    return f"{sha} {first_line}"
-
-
-async def get_single_commit_fallback() -> tuple[str, str]:
-    commit_url = (
-        f"https://github.com/{settings.github_repository}/commit/{settings.github_sha}"
-    )
-    output = await run_git("show", "-s", "--format=%B", "HEAD")
-    if output.strip():
-        msg = _git_commit_record(output.strip())
-    else:
-        msg = f"{settings.github_sha[:7]} (commit details unavailable)"
-    return parse_git_log(msg), commit_url
-
-
-async def generate_msg_ci() -> str:
-    logger.info("Generating Telegram message")
-
-    history_msg: str | None = None
-    commit_url: str | None = None
-    payload = load_event_payload()
-
-    # 1. Compare the event payload's before commit with the pushed head.
-    before_sha = payload.get("before")
-    if (
-        before_sha
-        and set(before_sha) != {"0"}
-        and before_sha != settings.github_sha
-    ):
-        git_log_raw = await get_git_log(before_sha, settings.github_sha)
-        if git_log_raw:
-            history_msg = parse_git_log(git_log_raw)
-            compare_url = payload.get("compare")
-            commit_url = compare_url or (
-                f"https://github.com/{settings.github_repository}/compare/"
-                f"{before_sha}...{settings.github_sha}"
-            )
-            logger.info(
-                "Generated message from event payload before-commit comparison")
-
-    # 2. Extract commits directly from the event payload.
-    if not history_msg or not commit_url:
-        event_commits = get_commits_from_event(payload)
-        if event_commits:
-            history_msg = parse_git_log("\n".join(event_commits))
-            commit_url = get_url_from_event(payload)
-            logger.info(f"Generated message from {len(event_commits)} commits in event payload")
-
-    # 3. Read the checked-out Git history when the event payload is unavailable.
-    if (not history_msg or not commit_url) and settings.github_sha:
-        git_log_raw = await get_git_log(f"{settings.github_sha}^", settings.github_sha)
-        if git_log_raw:
-            history_msg = parse_git_log(git_log_raw)
-            commit_url = (
-                f"https://github.com/{settings.github_repository}/commit/{settings.github_sha}"
-            )
-
-    # 4. Final fallback: current commit details.
-    if not history_msg or not commit_url:
-        logger.warning(
-            "No commit history found locally; falling back to single commit info")
-        history_msg, commit_url = await get_single_commit_fallback()
-
-    message = TG_MSG_TEMPLATE_CI.format(
-        artifacts=await _artifact_section(),
-        commit_message=history_msg.strip(),
-        commit_url=commit_url,
-        tags=_tags_text(),
-        run_no=settings.run_no,
-        run_id=settings.run_id,
-        github_repository=settings.github_repository,
-    )
-    logger.info(f"Generated Telegram message: {message}")
-    return message
+        url += f"/tag/{quote(tag, safe='')}"
+    blocks = [
+        types.InputRichBlockParagraph(["New release available: ", types.RichTextBold(_truncate(name))]),
+        *_file_blocks(files, settings.fold_threshold),
+    ]
+    blocks.extend(_tag_blocks(settings.tags))
+    blocks.append(_link("Release detail", url))
+    return types.InputRichMessage(blocks=blocks)

@@ -1,0 +1,11 @@
+# Only package sources are needed; never send workspace files or secrets to the build.
+**
+!Dockerfile
+!.dockerignore
+!pyproject.toml
+!bot/
+!bot/**
+bot/**/__pycache__/
+bot/**/*.py[cod]
+bot/**/.env
+bot/**/.env.*

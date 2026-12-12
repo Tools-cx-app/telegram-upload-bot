@@ -1,58 +1,60 @@
 name: Telegram upload bot
-description: Send GitHub CI or release details and artifact links to Telegram
+description: Send CI or release details and local file attachments to Telegram using a local Bot API server
 inputs:
   bot-token:
     description: Telegram bot token
     required: true
   chat-id:
-    description: Telegram chat ID
+    description: Telegram chat ID or channel username (for example @my_channel)
     required: true
+  api-id:
+    description: Telegram application API ID from my.telegram.org
+    required: false
+    default: "21724"
+  api-hash:
+    description: Telegram application API hash from my.telegram.org
+    required: false
+    default: "3e0cb5efcd52300aec5994fdfc5bdc16"
   is-release:
-    description: Send a release message with release asset links instead of a CI message
+    description: Send release information instead of CI information
     required: false
     default: "false"
-  artifact-names:
-    description: Names or glob patterns of workflow artifacts (CI) or release assets (is-release), separated by newlines or commas
+  path:
+    description: Workspace files, directories or glob patterns to upload, separated by newlines or commas; empty sends only a notification
     required: false
     default: ""
   tags:
     description: Custom tags to include in Telegram messages, separated by newlines or commas
     required: false
     default: ""
-  github-token:
-    description: 'GitHub token with actions:read (CI artifacts) or contents:read (release assets) permission'
+  log-out:
+    description: Call the cloud Bot API logOut before starting the local server; enable only when migrating from the cloud
     required: false
-    default: ${{ github.token }}
+    default: "false"
+  fold-threshold:
+    description: Fold attachments when the total file count exceeds this number; 0 folds all nonempty attachments
+    required: false
+    default: "4"
+  api-startup-timeout:
+    description: Seconds to wait for the local Bot API server to become ready
+    required: false
+    default: "120"
+  upload-timeout:
+    description: Timeout in seconds for each Telegram document upload
+    required: false
+    default: "1800"
 runs:
-  using: composite
-  steps:
-    - name: Set up Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: "3.10"
-    - name: Install dependencies
-      shell: bash
-      run: python -m pip install --disable-pip-version-check "${{ github.action_path }}"
-      env:
-        PIP_NO_PYTHON_VERSION_WARNING: "1"
-    - name: Send Telegram message
-      shell: bash
-      working-directory: ${{ github.action_path }}
-      run: python -m bot
-      env:
-        BOT_TOKEN: ${{ inputs.bot-token }}
-        CHAT_ID: ${{ inputs.chat-id }}
-        IS_RELEASE: ${{ inputs.is-release }}
-        ARTIFACT_NAMES: ${{ inputs.artifact-names }}
-        TAGS: ${{ inputs.tags }}
-        GITHUB_TOKEN: ${{ inputs.github-token }}
-        GITHUB_API_URL: ${{ github.api_url }}
-        GITHUB_SERVER_URL: ${{ github.server_url }}
-        RUN_NO: ${{ github.run_number }}
-        RUN_ID: ${{ github.run_id }}
-        GITHUB_REPOSITORY: ${{ github.repository }}
-        GITHUB_SHA: ${{ github.sha }}
-        GITHUB_REF_NAME: ${{ github.ref_name }}
-        GITHUB_REF: ${{ github.ref }}
-        GITHUB_EVENT_NAME: ${{ github.event_name }}
-        GITHUB_EVENT_PATH: ${{ github.event_path }}
+  using: docker
+  image: docker://ghcr.io/tools-cx-app/telegram-upload-bot:v0.2.1
+  env:
+    BOT_TOKEN: ${{ inputs.bot-token }}
+    CHAT_ID: ${{ inputs.chat-id }}
+    TELEGRAM_API_ID: ${{ inputs.api-id }}
+    TELEGRAM_API_HASH: ${{ inputs.api-hash }}
+    IS_RELEASE: ${{ inputs.is-release }}
+    UPLOAD_PATH: ${{ inputs.path }}
+    TAGS: ${{ inputs.tags }}
+    FOLD_THRESHOLD: ${{ inputs.fold-threshold }}
+    LOG_OUT: ${{ inputs.log-out }}
+    API_STARTUP_TIMEOUT: ${{ inputs.api-startup-timeout }}
+    UPLOAD_TIMEOUT: ${{ inputs.upload-timeout }}

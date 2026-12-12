@@ -1,0 +1,101 @@
+name: Publish action image
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-action-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Check image version and repository
+        id: image
+        env:
+          REPOSITORY: ${{ github.repository }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          import tomllib
+          from pathlib import Path
+
+          version = "v" + tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:[-.][A-Za-z0-9_.-]+)?", version):
+              raise SystemExit("Project version must be usable as a Docker image tag")
+          image = "ghcr.io/" + os.environ["REPOSITORY"].lower()
+          match = re.search(r"^  image: docker://(\S+)\s*$", Path("action.yml").read_text(), re.M)
+          expected = f"{image}:{version}"
+          if not match or match.group(1) != expected:
+              raise SystemExit(f"Set action.yml runs.image to docker://{expected} before publishing")
+          if os.environ["REF_TYPE"] == "tag" and os.environ["REF_NAME"] != version:
+              raise SystemExit(f"Git tag must match the project/image version: {version}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"tag={expected}\n")
+              output.write(f"source_tag={image}:sha-{os.environ['GITHUB_SHA']}\n")
+          PY
+      - name: Install and test Python package
+        run: |
+          python -m pip install '.[test]'
+          python -m unittest discover -s tests -v
+      - uses: docker/setup-buildx-action@v3
+      - name: Build image with cached TDLib compilation
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: |
+            ${{ steps.image.outputs.tag }}
+            ${{ steps.image.outputs.source_tag }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=telegram-upload-bot-linux
+          cache-to: type=gha,mode=max,scope=telegram-upload-bot-linux
+      - name: Check compiled Bot API binary
+        env:
+          IMAGE: ${{ steps.image.outputs.tag }}
+        run: docker run --rm --entrypoint telegram-bot-api "$IMAGE" --version
+      - name: Check installed Python package
+        env:
+          IMAGE: ${{ steps.image.outputs.tag }}
+        run: >-
+          docker run --rm --workdir /tmp --entrypoint python "$IMAGE"
+          -c "import bot, telebot, rich; print('bot, telebot and rich imported successfully')"
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish verified image
+        env:
+          IMAGE: ${{ steps.image.outputs.tag }}
+          SOURCE_IMAGE: ${{ steps.image.outputs.source_tag }}
+        run: |
+          docker push "$IMAGE"
+          docker push "$SOURCE_IMAGE"
+          printf 'Published `%s` and `%s`.\n' "$IMAGE" "$SOURCE_IMAGE" >> "$GITHUB_STEP_SUMMARY"
