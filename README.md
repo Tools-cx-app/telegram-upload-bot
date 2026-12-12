@@ -10,8 +10,12 @@ they do not compile TDLib or install Python dependencies.
 
 The Python application uses [pyTelegramBotAPI](https://github.com/eternnoir/pyTelegramBotAPI)
 for Telegram requests and [Rich](https://github.com/Textualize/rich) for logs and
-progress. It sends an HTML-formatted summary, then uploads each selected file in
-order, preserving its filename. An empty `path` sends only the summary.
+logging. It sends a native Telegram Rich Message using `sendRichMessage`, with
+formatted summary blocks and the selected files embedded as document blocks in
+the same message, preserving their order and filenames. An empty `path` sends
+only the rich summary. This requires a Bot API server supporting
+`sendRichMessage` and document rich blocks; rebuild the action image to include
+the new Python code and a current upstream Bot API server.
 
 ## Inputs
 
@@ -26,7 +30,7 @@ order, preserving its filename. An empty `path` sends only the summary.
 | `tags` | No | Empty | Custom tags, separated by newlines or commas; a leading `#` is optional |
 | `log-out` | No | `false` | Call the cloud Bot API `logOut` before starting the local server when migrating from the cloud |
 | `api-startup-timeout` | No | `120` | Seconds to wait for the local Bot API server to become ready |
-| `upload-timeout` | No | `1800` | Timeout in seconds for each document upload |
+| `upload-timeout` | No | `1800` | Read timeout in seconds for the rich message request |
 
 Use `path` for the files produced or downloaded by earlier workflow steps.
 Relative paths resolve against `GITHUB_WORKSPACE`. Directories are traversed
@@ -162,8 +166,9 @@ jobs:
           # log-out: "true"
 ```
 
-The HTML summary includes commit information, custom tags, and a link to the
-workflow run. The selected files follow as separate Telegram documents.
+The rich summary includes commit information, custom tags, and a link to the
+workflow run. Selected files are embedded in that same Rich Message as document
+blocks; they are not sent as separate messages or concatenated into an archive.
 
 For files produced by another job, make the notification job depend on it with
 `needs` and use `actions/download-artifact` to place the files in the workspace
@@ -344,12 +349,12 @@ docker run --rm --workdir /tmp --entrypoint python telegram-upload-bot \
   `--build-arg CMAKE_BUILD_PARALLEL_LEVEL=1` for a memory-constrained local builder,
   or increase it on a larger builder.
 - The Python entry point supervises the local server on `127.0.0.1:8081`, waits
-  for readiness, and stops it on success or failure. It passes local file URIs to
-  `send_document` so the API server reads files from the same container. No port
+  for readiness, and stops it on success or failure. It passes local file URIs in
+  Rich Message document blocks so the API server reads files from the same container. No port
   publishing or separate server process is needed in the calling workflow.
 - File matching and validation errors fail before sending a notification. A later
-  Telegram or network failure also fails the action; summaries and files already
-  sent remain in the chat. Uploads are sequential.
+  Telegram or network failure also fails the action; the action does not retry ambiguous network failures, avoiding duplicate
+  messages. The summary and documents use one `sendRichMessage` request.
 - Commit metadata comes from the workflow's event payload or local Git history.
   GitHub Actions automatically passes standard `GITHUB_*` environment variables
   into the container. Python reads `GITHUB_RUN_NUMBER` and `GITHUB_RUN_ID`

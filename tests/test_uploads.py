@@ -86,17 +86,16 @@ class TestUploads(unittest.TestCase):
         self.client = MagicMock()
         self.console = Console(file=io.StringIO())
 
-    def test_local_uri_upload_and_notification_order(self):
-        post(self.client, self.settings, ["<b>build</b>"], self.files, self.console)
-        self.assertEqual(self.client.method_calls[0][0], "send_message")
-        call = self.client.send_document.call_args.kwargs
-        self.assertEqual(call["document"], self.path.resolve().as_uri())
-        self.assertIn("%", call["document"])
-        self.assertEqual(call["chat_id"], "-1001234567890")
-        self.assertEqual(call["parse_mode"], "HTML")
-        self.assertEqual(call["timeout"], self.settings.upload_timeout)
-        self.assertTrue(call["disable_content_type_detection"])
-        self.assertIn("&amp;", call["caption"])
+    def test_summary_and_documents_are_sent_as_one_rich_message(self):
+        post(self.client, self.settings, ["<b>build &amp; test</b>"], self.files * 11, self.console)
+        self.assertEqual([call[0] for call in self.client.method_calls], ["send_rich_message"])
+        call = self.client.send_rich_message.call_args.kwargs
+        self.assertEqual(call["chat_id"], self.settings.chat_id)
+        blocks = call["rich_message"].to_dict()["blocks"]
+        self.assertEqual(blocks[0]["text"], [{"type": "bold", "text": ["build & test"]}])
+        documents = [b for b in blocks if b["type"] == "document"]
+        self.assertEqual(len(documents), 11)
+        self.assertEqual(documents[0]["document"]["media"], self.path.resolve().as_uri())
 
     def test_real_sdk_passes_file_uri_without_multipart_upload(self):
         import json
@@ -114,37 +113,66 @@ class TestUploads(unittest.TestCase):
             client = TeleBot(self.settings.bot_token.get_secret_value(), threaded=False)
             post(client, self.settings, ["summary"], self.files, self.console)
         call = transport.call_args
-        self.assertEqual(call.args[1], "http://127.0.0.1:8081/bot123456:test-token/sendDocument")
-        self.assertEqual(call.kwargs["params"]["document"], self.path.resolve().as_uri())
-        self.assertIsNone(call.kwargs["files"])
-        self.assertEqual(call.kwargs["timeout"], (1800, 1800))
+        self.assertEqual(call.args[1], "http://127.0.0.1:8081/bot123456:test-token/sendRichMessage")
+        payload = json.loads(call.kwargs["params"]["rich_message"])
+        self.assertEqual(payload["blocks"][-1]["document"]["media"], self.path.resolve().as_uri())
+        self.assertFalse(call.kwargs["files"])
+        self.assertEqual(call.kwargs["timeout"][1], 1800)
+
+    def test_generated_ci_and_release_blocks_preserve_content(self):
+        from bot.msg_gen import generate_msg_ci, generate_msg_release
+        from bot.rich_message import build_rich_message
+
+        settings = configured(github_repository="owner/repo", github_sha="abcdef1")
+        payload = {"commits": [{"id": "abcdef1", "message": "Fix <build> & test"}],
+                   "release": {"name": "App & tools", "tag_name": "v1"}}
+        with patch("bot.msg_gen.load_event_payload", return_value=payload):
+            for generate in (generate_msg_ci, generate_msg_release):
+                rich = build_rich_message(generate(settings, self.files), self.files)
+                serialized, uploads = rich.convert_input_rich_message()
+                self.assertIn("document", serialized)
+                self.assertFalse(uploads)
+                blocks = rich.to_dict()["blocks"]
+                self.assertEqual(blocks[-1]["document"]["media"], self.path.resolve().as_uri())
+                if generate is generate_msg_ci:
+                    code = next(b for b in blocks if b["type"] == "pre")
+                    self.assertIn("Fix <build> & test", code["text"])
+
+    def test_read_timeout_restored_after_failure(self):
+        previous = apihelper.READ_TIMEOUT
+        self.client.send_rich_message.side_effect = TimeoutError("timeout")
+        with self.assertRaises(TimeoutError):
+            post(self.client, self.settings, ["summary"], self.files)
+        self.assertEqual(apihelper.READ_TIMEOUT, previous)
 
     def test_empty_path_sends_only_message(self):
         post(self.client, self.settings, ["summary"], console=self.console)
-        self.client.send_message.assert_called_once()
+        self.client.send_rich_message.assert_called_once()
         self.client.send_document.assert_not_called()
+        self.client.send_message.assert_not_called()
 
     def test_changed_file_fails_before_document_send(self):
         self.path.write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "changed since validation"):
             post(self.client, self.settings, ["summary"], self.files, self.console)
         self.client.send_document.assert_not_called()
+        self.client.send_message.assert_not_called()
 
     def test_explicit_rate_limit_retry(self):
         error = apihelper.ApiTelegramException("sendDocument", None, {
             "error_code": 429, "description": "Too Many Requests", "parameters": {"retry_after": 2}
         })
-        self.client.send_document.side_effect = [error, MagicMock()]
+        self.client.send_rich_message.side_effect = [error, MagicMock()]
         with patch("bot.telegram.time.sleep") as sleep:
             post(self.client, self.settings, ["summary"], self.files, self.console)
-        self.assertEqual(self.client.send_document.call_count, 2)
+        self.assertEqual(self.client.send_rich_message.call_count, 2)
         sleep.assert_called_once_with(2)
 
     def test_network_failure_is_not_retried(self):
-        self.client.send_document.side_effect = TimeoutError("upload timed out")
+        self.client.send_rich_message.side_effect = TimeoutError("upload timed out")
         with self.assertRaises(TimeoutError):
             post(self.client, self.settings, ["summary"], self.files, self.console)
-        self.assertEqual(self.client.send_document.call_count, 1)
+        self.assertEqual(self.client.send_rich_message.call_count, 1)
 
     def test_main_validates_paths_before_starting_server_or_sending(self):
         settings = configured(upload_path="missing-*.zip", github_workspace=Path(self.temp.name))
