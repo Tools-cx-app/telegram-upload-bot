@@ -2,213 +2,96 @@
 # SPDX-License-Identifier: GPL-v3
 
 import json
-import os
+import logging
 import subprocess
-from asyncio import create_subprocess_exec
-from fnmatch import fnmatchcase
 from pathlib import Path
-from urllib.error import HTTPError, URLError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
 
-from . import cache, logger, settings
+from .config import Settings
 
-
-def _github_get(path: str, permission: str):
-    request = Request(
-        f"{settings.github_api_url.rstrip('/')}/repos/{settings.github_repository}/{path}",
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {settings.github_token}",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
-    try:
-        with urlopen(request, timeout=30) as response:
-            return json.load(response)
-    except HTTPError as exc:
-        exc.close()
-        raise RuntimeError(
-            f"GitHub artifact lookup failed (HTTP {exc.code}); check {permission} permission"
-        ) from exc
-    except URLError as exc:
-        raise RuntimeError(f"GitHub artifact lookup failed: {exc.reason}") from exc
+logger = logging.getLogger(__name__)
 
 
-def get_artifacts(release_tag: str | None = None) -> dict[str, str]:
-    patterns = list(dict.fromkeys(
-        pattern.strip()
-        for line in settings.artifact_names.splitlines()
-        for pattern in line.split(",")
-        if pattern.strip()
-    ))
-    if not patterns:
-        return {}
-    is_release = release_tag is not None or settings.is_release
-    permission = "contents:read" if is_release else "actions:read"
-    if not settings.github_token:
-        raise ValueError(f"A GitHub token with {permission} permission is required for artifact lookup")
-
-    if is_release:
-        if not release_tag:
-            raise ValueError("A release tag is required for release asset lookup")
-        release = _github_get(f"releases/tags/{quote(release_tag, safe='')}", permission)
-        path = f"releases/{release['id']}/assets"
-    else:
-        path = f"actions/runs/{settings.run_id}/artifacts"
-    found: dict[str, str] = {}
-    page = 1
-    while True:
-        result = _github_get(f"{path}?per_page=100&page={page}", permission)
-        artifacts = result if is_release else result["artifacts"]
-        for artifact in artifacts:
-            name = artifact["name"]
-            if not artifact.get("expired", False) and any(
-                fnmatchcase(name, pattern) for pattern in patterns
-            ):
-                found[name] = (
-                    artifact["browser_download_url"] if is_release else
-                    f"{settings.github_server_url.rstrip('/')}/{settings.github_repository}/"
-                    f"{path}/{artifact['id']}"
-                )
-        if len(artifacts) < 100:
-            break
-        page += 1
-
-    missing = [
-        pattern for pattern in patterns
-        if not any(fnmatchcase(name, pattern) for name in found)
-    ]
-    if missing:
-        source = "in this release" if is_release else "or expired in this workflow run"
-        raise ValueError(f"Artifacts not found {source}: {', '.join(missing)}")
-    return {
-        name: url
-        for pattern in patterns
-        for name, url in found.items()
-        if fnmatchcase(name, pattern)
-    }
-
-
-async def get_git_root() -> Path | None:
-    if cache.git_root:
-        return cache.git_root
-
-    configured_root = os.environ.get("GITHUB_WORKSPACE")
-    if configured_root:
-        candidates = [Path(configured_root)]
-    else:
-        candidates = [Path.cwd(), Path(__file__).resolve().parents[3]]
-    for candidate in candidates:
-        if await _is_git_worktree(candidate):
-            cache.git_root = candidate
-            return cache.git_root
-
-    logger.warning("No local Git worktree found; commit history is unavailable")
-    return None
-
-
-async def _is_git_worktree(path: Path) -> bool:
-    if not path.is_dir():
-        return False
-    process = await create_subprocess_exec(
-        "git",
-        "rev-parse",
-        "--is-inside-work-tree",
-        cwd=path,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    )
-    stdout, _ = await process.communicate()
-    return process.returncode == 0 and stdout.strip().decode("ascii", errors="ignore") == "true"
-
-
-async def run_git(*args: str) -> str:
-    git_root = await get_git_root()
-    if not git_root:
+def run_git(settings: Settings, *args: str) -> str:
+    """Read the caller's checkout, even when the package lives in /app."""
+    workspace = settings.github_workspace
+    if not workspace.is_dir():
         return ""
     try:
-        process = await create_subprocess_exec(
-            "git",
-            *args,
-            cwd=git_root,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+        result = subprocess.run(
+            ["git", "-c", f"safe.directory={workspace.resolve().as_posix()}", *args],
+            cwd=workspace,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
         )
-        stdout, stderr = await process.communicate()
-    except (FileNotFoundError, OSError) as e:
-        logger.warning(f"Failed to run git {' '.join(args)}: {e}")
+    except (OSError, subprocess.TimeoutExpired):
+        logger.warning("Git history is unavailable; using event metadata")
         return ""
-    if process.returncode != 0:
-        detail = stderr.decode("utf-8", errors="replace").strip()
-        logger.warning(f"Git command failed: git {' '.join(args)}: {detail}")
+    if result.returncode != 0:
         return ""
-    return stdout.decode("utf-8", errors="replace")
+    return result.stdout
 
 
-def load_event_payload() -> dict:
-    event_path = settings.github_event_path or os.environ.get("GITHUB_EVENT_PATH")
-    if not event_path:
-        logger.info("No GITHUB_EVENT_PATH configured")
-        return {}
-    path = Path(event_path)
-    if not path.is_file():
-        logger.warning(f"GITHUB_EVENT_PATH does not point to a valid file: {event_path}")
+def load_event_payload(settings: Settings) -> dict:
+    if not settings.github_event_path:
         return {}
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            logger.info(f"Loaded event payload from {event_path} (keys: {list(data.keys())})")
-            return data
-    except Exception as e:
-        logger.warning(f"Failed to read event payload from {event_path}: {e}")
+        payload = json.loads(Path(settings.github_event_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        logger.warning("Could not read the GitHub event payload; using checkout metadata")
         return {}
+    return payload if isinstance(payload, dict) else {}
 
 
 def get_commits_from_event(payload: dict) -> list[str]:
-    commits = payload.get("commits", [])
-    msgs: list[str] = []
+    commits = payload.get("commits") or []
+    if not commits and payload.get("head_commit"):
+        commits = [payload["head_commit"]]
+    records = []
     for commit in commits:
         sha = commit.get("id", "")
         message = commit.get("message", "")
         if sha and message:
-            first_line = message.splitlines()[0]
-            msgs.append(f"{sha[:7]} {first_line}")
-    if not msgs and payload.get("head_commit"):
-        head = payload["head_commit"]
-        sha = head.get("id", "")
-        message = head.get("message", "")
-        if sha and message:
-            first_line = message.splitlines()[0]
-            msgs.append(f"{sha[:7]} {first_line}")
-    # Return in newest-first order matching parse_git_log's input convention.
-    return list(reversed(msgs))
+            records.append(f"{sha[:7]} {message.splitlines()[0]}")
+    return list(reversed(records))
 
 
-def get_url_from_event(payload: dict) -> str:
-    compare_url = payload.get("compare")
+def repository_url(settings: Settings, payload: dict | None = None) -> str:
+    repository = (payload or {}).get("repository", {}).get("full_name")
+    repository = repository or settings.github_repository
+    return f"{settings.github_server_url.rstrip('/')}/{repository}"
+
+
+def get_url_from_event(payload: dict, settings: Settings) -> str:
     before = payload.get("before")
-    is_initial_push = before is not None and set(before) == {"0"}
-    if compare_url and not is_initial_push and "000000000000" not in compare_url:
-        return compare_url
-    if payload.get("head_commit", {}).get("url"):
-        return payload["head_commit"]["url"]
-    repo = payload.get("repository", {}).get("full_name") or settings.github_repository
+    if payload.get("compare") and before and set(before) != {"0"}:
+        return payload["compare"]
+    if url := (payload.get("head_commit") or {}).get("url"):
+        return url
     sha = payload.get("after") or settings.github_sha
-    return f"https://github.com/{repo}/commit/{sha}"
+    return f"{repository_url(settings, payload)}/commit/{quote(sha, safe='')}"
 
 
-async def get_git_log(base: str, head: str) -> str:
-    logger.info(f"Getting commit messages between {base} and {head}")
-    if base == head:
-        logger.info("Base and head are identical, skipping git log comparison")
+def get_git_log(settings: Settings, base: str, head: str) -> str:
+    if not base or base == head:
         return ""
-    output = await run_git(
-        "log",
-        "--reverse",
-        "--format=%h %s",
-        f"{base}..{head}",
-    )
-    if not output:
-        return ""
-    return "\n".join(line for line in output.splitlines() if line)
+    # Newest first, matching the event records and parse_git_log convention.
+    return run_git(settings, "log", "--format=%h %s", f"{base}..{head}")
+
+
+def get_release_tag(settings: Settings, payload: dict) -> str:
+    if tag := payload.get("release", {}).get("tag_name"):
+        return tag.strip()
+    for ref in (settings.github_ref, payload.get("ref", "")):
+        if ref.startswith("refs/tags/"):
+            return ref.removeprefix("refs/tags/").strip()
+    tag = run_git(settings, "describe", "--tags", "--exact-match", "HEAD").strip()
+    if not tag:
+        tag = run_git(settings, "describe", "--tags", "--abbrev=0").strip()
+    if not tag and not settings.github_ref and not payload.get("ref"):
+        tag = settings.github_ref_name.strip()
+    return tag

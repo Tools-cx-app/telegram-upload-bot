@@ -1,57 +1,27 @@
 # Copyright (C) 2026 meta-magic_mount-rs developers
 # SPDX-License-Identifier: GPL-v3
 
-from dataclasses import dataclass
-from pathlib import Path
-from logging import getLogger
-from pydantic_settings import BaseSettings
+import logging
+
+from rich.console import Console
+
+from .config import Settings
+
+logger = logging.getLogger(__name__)
 
 
-class Settings(BaseSettings):
-    bot_token: str = ""
-    chat_id: int = 0
-    run_no: int = 0
-    run_id: int = 0
-    github_repository: str = ""
-    github_sha: str = ""
-    is_release: bool = False
-    github_event_path: str | None = None
-    github_event_name: str | None = None
-    github_ref_name: str | None = None
-    github_ref: str | None = None
-    artifact_names: str = ""
-    tags: str = ""
-    github_token: str = ""
-    github_api_url: str = "https://api.github.com"
-    github_server_url: str = "https://github.com"
-
-@dataclass
-class _Cache:
-    git_root: Path | None = None
-
-
-settings = Settings()   # type: ignore
-cache = _Cache()
-logger = getLogger(__name__)
-
-
-# Global state cache
-
-
-async def main():
-    from .config import (
-        TG_MSG_EXPECTED_PARSE_MODE_RELEASE,
-        TG_MSG_EXPECTED_PARSE_MODE_CI,
-    )
-    from .msg_gen import generate_msg_release, generate_msg_ci
+def main(settings: Settings | None = None) -> None:
+    from .files import resolve_files
+    from .local_api import local_bot
+    from .msg_gen import generate_msg_ci, generate_msg_release
     from .telegram import post
 
-    logger.info("Starting main function")
-    if settings.is_release:
-        msg = await generate_msg_release()
-        parse_mode = TG_MSG_EXPECTED_PARSE_MODE_RELEASE
-    else:
-        msg = await generate_msg_ci()
-        parse_mode = TG_MSG_EXPECTED_PARSE_MODE_CI
-    await post(msg, parse_mode)
-    logger.info("Post done successfully")
+    settings = settings or Settings()  # type: ignore[call-arg]
+    settings.validate_runtime()
+    files = resolve_files(settings.upload_path, settings.github_workspace)
+    generate = generate_msg_release if settings.is_release else generate_msg_ci
+    messages = generate(settings, files)
+    logger.info("Prepared %s file(s) and %s notification message(s)", len(files), len(messages))
+    with local_bot(settings) as client:
+        post(client, settings, messages, files, console=Console(stderr=True))
+    logger.info("Telegram notification and uploads completed")

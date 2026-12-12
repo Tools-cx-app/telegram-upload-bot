@@ -1,26 +1,45 @@
 # Copyright (C) 2026 meta-magic_mount-rs developers
 # SPDX-License-Identifier: GPL-v3
 
-import html
-from . import logger
+from html import escape
+
 from .config import PARSING_MAX_LEN
 
 
+def split_values(value: str) -> list[str]:
+    """Preserve input order while accepting newlines and commas."""
+    return list(dict.fromkeys(
+        item.strip()
+        for line in value.splitlines()
+        for item in line.split(",")
+        if item.strip()
+    ))
+
+
 def parse_git_log(log: str) -> str:
-    logger.info("Parsing git log")
-    lines = [line for line in log.split("\n") if line.strip()]
+    """Render newest-first records in chronological order, within an HTML budget."""
+    lines = [line for line in log.splitlines() if line.strip()]
     if not lines:
         return "No commit found"
-    parsed = []
-    parsed_length = 0
+    parsed: list[str] = []
+    length = 0
+    # Reserve room for the omitted-commits indicator.
+    budget = PARSING_MAX_LEN - 80
     for line in lines:
-        parsed_length += len(line) + 1
-        if parsed_length <= PARSING_MAX_LEN:
-            parsed.append(line)
-        else:
+        safe = escape(line, quote=False)
+        if length + len(safe) + 1 > budget:
+            if not parsed:
+                fragment = ""
+                for char in line:
+                    escaped = escape(char, quote=False)
+                    if len(fragment) + len(escaped) > budget - 1:
+                        break
+                    fragment += escaped
+                parsed.append(fragment + "…")
             break
-    parsed_str = html.escape("\n".join(reversed(parsed)), quote=False)
-    if len(lines) > len(parsed):
-        parsed_str = f"...{len(lines)-len(parsed)} more commits...\n" + parsed_str
-    logger.info(f"Parsed log: {parsed_str}")
-    return parsed_str
+        parsed.append(safe)
+        length += len(safe) + 1
+    rendered = "\n".join(reversed(parsed))
+    if omitted := len(lines) - len(parsed):
+        rendered = f"…{omitted} more commits…\n{rendered}"
+    return rendered

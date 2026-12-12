@@ -1,26 +1,53 @@
 # Copyright (C) 2026 meta-magic_mount-rs developers
 # SPDX-License-Identifier: GPL-v3
 
+from pathlib import Path
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
 PARSING_MAX_LEN = 800
+MESSAGE_MAX_LEN = 4096
+MAX_UPLOAD_SIZE = 2_000_000_000
+LOCAL_API_URL = "http://127.0.0.1:8081/bot{0}/{1}"
 
-TG_MSG_TEMPLATE_CI = """
-New push to Github
 
-{artifacts}
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(extra="ignore")
 
-<pre><code class="language-git">{commit_message}</code></pre>
-See commit detail <a href="{commit_url}">here</a>
-{tags}
-<a href="https://github.com/{github_repository}/actions/runs/{run_id}">#ci_{run_no}</a>
-""".strip()
-TG_MSG_EXPECTED_PARSE_MODE_CI = "html"
+    bot_token: SecretStr = SecretStr("")
+    chat_id: str = ""
+    telegram_api_id: int = 0
+    telegram_api_hash: SecretStr = SecretStr("")
+    upload_path: str = ""
+    is_release: bool = False
+    tags: str = ""
+    log_out: bool = False
+    api_startup_timeout: int = Field(default=120, gt=0)
+    upload_timeout: int = Field(default=1800, gt=0)
+    run_no: int = 0
+    run_id: int = 0
+    github_repository: str = ""
+    github_sha: str = ""
+    github_event_path: str = ""
+    github_ref_name: str = ""
+    github_ref: str = ""
+    github_workspace: Path = Field(default_factory=Path.cwd)
+    github_server_url: str = "https://github.com"
 
-TG_MSG_TEMPLATE_RELEASE = """
-New release available: <b>{name}</b>
+    def validate_runtime(self) -> None:
+        required = {
+            "bot-token": self.bot_token.get_secret_value().strip(),
+            "chat-id": self.chat_id.strip(),
+            "api-id": self.telegram_api_id > 0,
+            "api-hash": self.telegram_api_hash.get_secret_value().strip(),
+        }
+        missing = [name for name, value in required.items() if not value]
+        if missing:
+            raise ValueError(f"Missing required action inputs: {', '.join(missing)}")
 
-{artifacts}
-
-{tags}
-<a href="{url}">Detail</a>
-"""
-TG_MSG_EXPECTED_PARSE_MODE_RELEASE = "html"
+    def redact(self, message: str) -> str:
+        for secret in (self.bot_token, self.telegram_api_hash):
+            if value := secret.get_secret_value():
+                message = message.replace(value, "***")
+        return message
