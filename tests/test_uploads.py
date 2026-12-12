@@ -92,6 +92,7 @@ class TestUploads(unittest.TestCase):
         call = self.client.send_rich_message.call_args.kwargs
         self.assertEqual(call["chat_id"], self.settings.chat_id)
         blocks = call["rich_message"].to_dict()["blocks"]
+        self.assertEqual([b["type"] for b in blocks], ["paragraph"] + ["document"] * 11)
         self.assertEqual(blocks[0]["text"], [{"type": "bold", "text": ["build & test"]}])
         documents = [b for b in blocks if b["type"] == "document"]
         self.assertEqual(len(documents), 11)
@@ -133,8 +134,13 @@ class TestUploads(unittest.TestCase):
                 self.assertIn("document", serialized)
                 self.assertFalse(uploads)
                 blocks = rich.to_dict()["blocks"]
-                self.assertEqual(blocks[-1]["document"]["media"], self.path.resolve().as_uri())
+                self.assertEqual(blocks[0]["type"], "paragraph")
+                self.assertEqual(blocks[1]["document"]["media"], self.path.resolve().as_uri())
+                if generate is generate_msg_release:
+                    self.assertIn("App & tools", str(blocks[0]))
                 if generate is generate_msg_ci:
+                    self.assertIn("owner/repo", str(blocks[0]))
+                    self.assertEqual(blocks[2]["type"], "pre")
                     code = next(b for b in blocks if b["type"] == "pre")
                     self.assertIn("Fix <build> & test", code["text"])
 

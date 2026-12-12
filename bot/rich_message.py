@@ -26,27 +26,33 @@ def _text(element: ET.Element) -> list:
 
 
 def build_rich_message(messages: Sequence[str], files: Sequence[UploadFile]) -> types.InputRichMessage:
+    documents = [types.InputRichBlockDocument(types.InputMediaDocument(
+        media=file.path.as_uri(), disable_content_type_detection=True,
+    )) for file in files]
     blocks = []
+    inserted = False
     for message in messages:
         root = ET.fromstring(f"<section>{message}</section>")
         paragraph = ET.Element("section")
         paragraph.text = root.text
         for child in list(root):
-            if child.tag == "pre":
-                if _text(paragraph):
+            if child.tag in ("pre", "attachments"):
+                if "".join(paragraph.itertext()).strip():
                     blocks.append(types.InputRichBlockParagraph(_text(paragraph)))
-                blocks.append(types.InputRichBlockPreformatted(
-                    "".join(child.itertext()), language="git",
-                ))
+                if child.tag == "attachments":
+                    if not inserted:
+                        blocks.extend(documents)
+                        inserted = True
+                else:
+                    blocks.append(types.InputRichBlockPreformatted(
+                        "".join(child.itertext()), language="git",
+                    ))
                 paragraph = ET.Element("section")
                 paragraph.text = child.tail
             else:
                 paragraph.append(child)
-        if _text(paragraph):
+        if "".join(paragraph.itertext()).strip():
             blocks.append(types.InputRichBlockParagraph(_text(paragraph)))
-    if files:
-        blocks.append(types.InputRichBlockDivider())
-    blocks.extend(types.InputRichBlockDocument(types.InputMediaDocument(
-        media=file.path.as_uri(), disable_content_type_detection=True,
-    )) for file in files)
+    if not inserted:
+        blocks.extend(documents)
     return types.InputRichMessage(blocks=blocks)

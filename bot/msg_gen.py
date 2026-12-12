@@ -79,6 +79,7 @@ def generate_msg_ci(settings: Settings, files: Sequence[UploadFile] = ()) -> lis
     blocks = [
         formatting.hbold("New push to GitHub"),
         _link(_truncate(settings.github_repository or "Repository"), repo_url),
+        "<attachments />" if files else "",
         formatting.hpre(parse_git_log(history), escape=False, language="git"),
         _link("See commit detail", commit_url),
     ]
@@ -97,6 +98,7 @@ def generate_msg_release(settings: Settings, files: Sequence[UploadFile] = ()) -
         url += f"/tag/{quote(tag, safe='')}"
     blocks = [
         f"New release available: {formatting.hbold(_truncate(name))}",
+        "<attachments />" if files else "",
     ]
     blocks.extend(_tags_text(settings.tags).splitlines())
     blocks.append(_link("Release detail", url))
