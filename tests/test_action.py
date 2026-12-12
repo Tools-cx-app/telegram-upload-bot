@@ -35,7 +35,7 @@ class TestActionMetadata(unittest.TestCase):
         version = project["project"]["version"]
         self.assertEqual(
             self.action["runs"]["image"],
-            f"docker://ghcr.io/tools-cx-app/telegram-upload-bot:v{version}",
+            f"docker://ghcr.io/luyanci/telegram-upload-bot:v{version}",
         )
 
 

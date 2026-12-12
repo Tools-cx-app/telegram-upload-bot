@@ -45,7 +45,7 @@ inputs:
     default: "1800"
 runs:
   using: docker
-  image: docker://ghcr.io/tools-cx-app/telegram-upload-bot:v0.2.1
+  image: docker://ghcr.io/luyanci/telegram-upload-bot:v0.2.1
   env:
     BOT_TOKEN: ${{ inputs.bot-token }}
     CHAT_ID: ${{ inputs.chat-id }}
