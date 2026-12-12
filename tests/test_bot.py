@@ -52,6 +52,33 @@ class TestSettings(unittest.TestCase):
         self.assertNotIn("private-api-hash", repr(settings))
         self.assertEqual(settings.redact("123456:secret private-api-hash"), "*** ***")
 
+    def test_runner_native_environment_and_ci_link(self):
+        with patch.dict(os.environ, {
+            "GITHUB_RUN_NUMBER": "73", "GITHUB_RUN_ID": "987654321",
+            "GITHUB_SERVER_URL": "https://github.example.com",
+            "GITHUB_REPOSITORY": "caller/project", "GITHUB_SHA": "abcdef123456",
+            "GITHUB_WORKSPACE": "nonexistent-workspace", "RUN_NO": "1", "RUN_ID": "2",
+        }, clear=True):
+            settings = Settings()
+        self.assertEqual(settings.run_no, 73)
+        self.assertEqual(settings.run_id, 987654321)
+        self.assertEqual(settings.github_server_url, "https://github.example.com")
+        self.assertEqual(settings.github_workspace, Path("nonexistent-workspace"))
+        with patch("bot.msg_gen.load_event_payload", return_value={}):
+            message = "\n".join(generate_msg_ci(settings))
+        self.assertIn("https://github.example.com/caller/project/actions/runs/987654321", message)
+        self.assertIn("#ci_73", message)
+
+    def test_legacy_environment_and_explicit_arguments(self):
+        with patch.dict(os.environ, {"RUN_NO": "7", "RUN_ID": "42"}, clear=True):
+            settings = Settings()
+            explicit = Settings(run_no=8, run_id=43)
+        self.assertEqual((settings.run_no, settings.run_id), (7, 42))
+        self.assertEqual((explicit.run_no, explicit.run_id), (8, 43))
+        with patch.dict(os.environ, {"GITHUB_RUN_NUMBER": "9", "GITHUB_RUN_ID": "44"}, clear=True):
+            settings = Settings(run_no=10, run_id=45)
+        self.assertEqual((settings.run_no, settings.run_id), (10, 45))
+
     def test_missing_credentials_and_invalid_timeouts(self):
         with self.assertRaisesRegex(ValueError, "api-id"):
             configured(telegram_api_id=0).validate_runtime()

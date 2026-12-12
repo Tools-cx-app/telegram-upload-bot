@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bot"
-version = "0.2.0"
+version = "0.2.1"
 description = "Upload GitHub Actions workspace files through a local Telegram Bot API"
 requires-python = ">=3.11,<4"
 dependencies = [
@@ -15,6 +15,9 @@ dependencies = [
     "rich>=14.0,<15",
     "pydantic-settings>=2.14,<3",
 ]
+
+[project.optional-dependencies]
+test = ["PyYAML>=6,<7"]
 
 [tool.setuptools.packages.find]
 include = ["bot*"]

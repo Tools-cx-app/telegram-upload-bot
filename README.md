@@ -2,8 +2,9 @@
 
 Reusable Docker GitHub Action that sends CI or release information and local
 files to Telegram. It pulls a prebuilt image from GitHub Container Registry with
-an already compiled official [Telegram Bot API server](https://github.com/tdlib/telegram-bot-api)
-and runs it in `--local` mode so files can be uploaded as documents up to
+an already compiled official [Telegram Bot API server](https://github.com/tdlib/telegram-bot-api),
+built from the upstream `master` branch when the image is published, and runs it
+in `--local` mode so files can be uploaded as documents up to
 **2,000,000,000 bytes per file**. Upload jobs only pull and start the image;
 they do not compile TDLib or install Python dependencies.
 
@@ -18,8 +19,8 @@ order, preserving its filename. An empty `path` sends only the summary.
 | --- | --- | --- | --- |
 | `bot-token` | Yes | — | Telegram bot token, usually from `secrets` |
 | `chat-id` | Yes | — | Telegram chat ID or channel username, such as `@my_channel` |
-| `api-id` | Yes | — | Telegram application API ID from [my.telegram.org](https://my.telegram.org) |
-| `api-hash` | Yes | — | Telegram application API hash from [my.telegram.org](https://my.telegram.org) |
+| `api-id` | No | `21724` | Telegram application API ID from [my.telegram.org](https://my.telegram.org); override the default when needed |
+| `api-hash` | No | `3e0cb5efcd52300aec5994fdfc5bdc16` | Telegram application API hash from [my.telegram.org](https://my.telegram.org); override the default when needed |
 | `is-release` | No | `false` | Send release information instead of CI information |
 | `path` | No | Empty | Workspace files, directories or glob patterns, separated by newlines or commas |
 | `tags` | No | Empty | Custom tags, separated by newlines or commas; a leading `#` is optional |
@@ -69,15 +70,21 @@ this action; see [Publishing the action image](#publishing-the-action-image).
 
 Create these repository secrets in **Settings → Secrets and variables → Actions**:
 
-- `TELEGRAM_BOT_TOKEN`: bot token from [@BotFather](https://t.me/BotFather).
-- `TELEGRAM_CHAT_ID`: target chat ID or channel username, such as `@my_channel`.
-- `TELEGRAM_API_ID`: application `api_id` from [my.telegram.org](https://my.telegram.org).
-- `TELEGRAM_API_HASH`: application `api_hash` from [my.telegram.org](https://my.telegram.org).
+- `TELEGRAM_BOT_TOKEN`: **required**, bot token from [@BotFather](https://t.me/BotFather).
+- `TELEGRAM_CHAT_ID`: **required**, target chat ID or channel username, such as `@my_channel`.
+- `TELEGRAM_API_ID`: optional application `api_id` override from [my.telegram.org](https://my.telegram.org); defaults to `21724`.
+- `TELEGRAM_API_HASH`: optional application `api_hash` override from [my.telegram.org](https://my.telegram.org); defaults to `3e0cb5efcd52300aec5994fdfc5bdc16`.
 
-Sign in to [my.telegram.org](https://my.telegram.org), open **API development
-tools**, and register an application to obtain the API ID and hash. These are
-application credentials, separate from the bot token; see Telegram's
-[API ID instructions](https://core.telegram.org/api/obtaining_api_id).
+The action includes default application credentials (`21724` and
+`3e0cb5efcd52300aec5994fdfc5bdc16`). To use a different application, sign in to
+[my.telegram.org](https://my.telegram.org), open **API development tools**, and
+register an application, then set the optional `TELEGRAM_API_ID` and
+`TELEGRAM_API_HASH` secrets. These are application credentials, separate from the
+bot token; see Telegram's [API ID instructions](https://core.telegram.org/api/obtaining_api_id).
+
+Omit `api-id` and `api-hash` to use the action defaults. The examples leave these
+inputs commented out; uncomment both after configuring your own secrets. An
+explicit input referencing an unset secret is empty and overrides the default.
 
 The bot must have permission to send messages and documents to the target chat.
 Add it as an administrator with posting permission when sending to a channel.
@@ -142,12 +149,13 @@ jobs:
           git archive --format=zip --output=dist/source.zip HEAD
 
       - name: Send CI notification and files
-        uses: luyanci/telegram-upload-bot@v0.2.0
+        uses: luyanci/telegram-upload-bot@v0.2.1
         with:
           bot-token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           chat-id: ${{ secrets.TELEGRAM_CHAT_ID }}
-          api-id: ${{ secrets.TELEGRAM_API_ID }}
-          api-hash: ${{ secrets.TELEGRAM_API_HASH }}
+          # Optional: override the built-in application credentials.
+          # api-id: ${{ secrets.TELEGRAM_API_ID }}
+          # api-hash: ${{ secrets.TELEGRAM_API_HASH }}
           path: dist/*.zip
           tags: preview
           # Enable only for the initial cloud-to-local migration:
@@ -196,12 +204,13 @@ jobs:
         run: gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir dist --pattern '*.zip'
 
       - name: Send release notification and files
-        uses: luyanci/telegram-upload-bot@v0.2.0
+        uses: luyanci/telegram-upload-bot@v0.2.1
         with:
           bot-token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           chat-id: ${{ secrets.TELEGRAM_CHAT_ID }}
-          api-id: ${{ secrets.TELEGRAM_API_ID }}
-          api-hash: ${{ secrets.TELEGRAM_API_HASH }}
+          # Optional: override the built-in application credentials.
+          # api-id: ${{ secrets.TELEGRAM_API_ID }}
+          # api-hash: ${{ secrets.TELEGRAM_API_HASH }}
           is-release: "true"
           path: dist/*.zip
           tags: stable
@@ -213,10 +222,15 @@ notification.
 
 ## Publishing the action image
 
-`action.yml` uses `docker://ghcr.io/luyanci/telegram-upload-bot:v0.2.0`.
+`action.yml` uses `docker://ghcr.io/luyanci/telegram-upload-bot:v0.2.1`.
 The image contains both the compiled Bot API server and the installed Python
-application. Updating Python source in the repository takes effect after
-publishing a corresponding image and updating the action's image reference.
+application. The Dockerfile checks out upstream `master` when the builder stage
+runs. A new image build can include newer Bot API and TDLib changes; a cached
+builder stage reuses the previously compiled revision. To force an upstream
+refresh, rebuild that stage without cache as described below. The published
+`v0.2.1` image changes only when it is rebuilt and pushed; upload jobs only pull
+that prebuilt image. Python source changes also require publishing an updated
+image; use a new project version and action image tag for a new release.
 
 To bootstrap the current version:
 
@@ -225,14 +239,20 @@ To bootstrap the current version:
    can then select the branch containing these changes.
 2. Run **Publish action image**. It tests Python, builds with a GitHub Actions
    layer cache, checks the compiled binary and installed package, then pushes
-   `v0.2.0` and an exact `sha-<commit>` image tag to GHCR. The workflow's
+   `v0.2.1` and a `sha-<commit>` image tag to GHCR. That SHA identifies this
+   action repository's commit, not the upstream Bot API revision. The workflow's
    `GITHUB_TOKEN` has `packages: write`; no separate registry secret is needed.
 3. In the GHCR package settings, set package visibility to **Public** and verify
-   `docker pull ghcr.io/luyanci/telegram-upload-bot:v0.2.0` works without login.
+   `docker pull ghcr.io/luyanci/telegram-upload-bot:v0.2.1` works without login.
    New packages can be private even when the source repository is public.
-4. Publish/use the matching Git tag `v0.2.0`. Pushing a `v*` tag also triggers the
+4. Publish/use the matching Git tag `v0.2.1`. Pushing a `v*` tag also triggers the
    publishing workflow. When triggered by a tag, wait for publishing to succeed
    before consuming that action version.
+
+For the `v0.2.1` runtime metadata fix, publish the new image before rerunning
+an upload workflow. Updating only `action.yml` removes the manifest-loading
+error, but the previous image does not read the native runner run-number and
+run-ID variables.
 
 For later releases, bump the version in `pyproject.toml`, update the image tag in
 `action.yml`, and refresh `poetry.lock`. Then publish the matching Git tag. The
@@ -249,10 +269,13 @@ Docker validation, or an explicit local source build.
 ## Run locally with Docker
 
 Pull the published image and mount the directory containing the files. Set
-credentials in your shell environment before running the container:
+`BOT_TOKEN`, `CHAT_ID`, `TELEGRAM_API_ID`, and `TELEGRAM_API_HASH` in your shell
+environment before running the container. The default API credentials are supplied
+by `action.yml`, so direct Docker or Python execution must provide them explicitly
+(either the same values listed above or your own application credentials):
 
 ```bash
-docker pull ghcr.io/luyanci/telegram-upload-bot:v0.2.0
+docker pull ghcr.io/luyanci/telegram-upload-bot:v0.2.1
 
 docker run --rm \
   -e BOT_TOKEN \
@@ -264,7 +287,7 @@ docker run --rm \
   -e UPLOAD_PATH='dist/*.zip,reports/' \
   -e TAGS=local \
   -v "$PWD:/workspace:ro" \
-  ghcr.io/luyanci/telegram-upload-bot:v0.2.0
+  ghcr.io/luyanci/telegram-upload-bot:v0.2.1
 ```
 
 Add `-e LOG_OUT=true` only for the initial cloud-to-local migration. The optional
@@ -274,10 +297,10 @@ Set `UPLOAD_PATH` to an empty string to send only the summary.
 
 ## Development checks
 
-Install the Python package and run the unit tests locally:
+Install the Python package with its test dependencies and run the unit tests locally:
 
 ```bash
-python -m pip install .
+python -m pip install '.[test]'
 python -m unittest discover -s tests -v
 ```
 
@@ -297,11 +320,13 @@ docker run --rm --workdir /tmp --entrypoint python telegram-upload-bot \
 
 ## Build and runtime notes
 
-- The multi-stage Dockerfile compiles Bot API **10.5**, pinned to upstream commit
-  [`5df614c91dab8662cfbb24a501ec89949fdcfebb`](https://github.com/tdlib/telegram-bot-api/commit/5df614c91dab8662cfbb24a501ec89949fdcfebb),
-  with its recursive TDLib submodules. The builder uses Debian bookworm, CMake
-  Release, g++, OpenSSL, zlib, and gperf. The runtime is `python:3.12-slim-bookworm`
-  with the installed Python package and compiled `telegram-bot-api` binary.
+- The multi-stage Dockerfile checks out upstream `master` and compiles Bot API
+  with its recursive TDLib submodules when the builder stage runs. There is no
+  fixed Bot API version or commit; the revision depends on the build time and
+  whether an existing builder layer is reused. The builder uses Debian bookworm,
+  CMake Release, g++, OpenSSL, zlib, and gperf. The runtime is
+  `python:3.12-slim-bookworm` with the installed Python package and compiled
+  `telegram-bot-api` binary.
 - A cold TDLib build can take tens of minutes and substantial memory. It runs
   during image publishing, Docker validation, or an explicit source build.
   Upload jobs pull the prebuilt image directly; no CMake or dependency installation
@@ -310,7 +335,12 @@ docker run --rm --workdir /tmp --entrypoint python telegram-upload-bot \
   only changes the runtime readiness wait.
 - Image builds share a GitHub Actions cache (`mode=max` includes builder layers),
   so Python-only changes can reuse the compiled TDLib stage when a cache is
-  available. The default compile parallelism is **2**; use
+  available. Docker does not invalidate the `git clone` layer just because
+  upstream `master` changed. To refresh it locally, run
+  `docker buildx build --load --no-cache-filter telegram-bot-api-builder -t telegram-upload-bot .`.
+  To force a refresh in the publishing workflow, set the Build action's
+  `no-cache-filters: telegram-bot-api-builder` option for that build.
+  The default compile parallelism is **2**; use
   `--build-arg CMAKE_BUILD_PARALLEL_LEVEL=1` for a memory-constrained local builder,
   or increase it on a larger builder.
 - The Python entry point supervises the local server on `127.0.0.1:8081`, waits
@@ -321,7 +351,12 @@ docker run --rm --workdir /tmp --entrypoint python telegram-upload-bot \
   Telegram or network failure also fails the action; summaries and files already
   sent remain in the chat. Uploads are sequential.
 - Commit metadata comes from the workflow's event payload or local Git history.
-  Standard `GITHUB_*` environment variables are supplied by GitHub Actions.
+  GitHub Actions automatically passes standard `GITHUB_*` environment variables
+  into the container. Python reads `GITHUB_RUN_NUMBER` and `GITHUB_RUN_ID`
+  directly, with legacy `RUN_NO` and `RUN_ID` as fallbacks. Docker Action
+  `runs.env` expressions only expose the `inputs` context; do not add
+  `${{ github.* }}` mappings there. `GITHUB_SERVER_URL`, workspace, and event
+  metadata are inherited from the runner as well.
 - The test workflow runs Python 3.12 unit tests, builds the Docker image with a
   GitHub Actions layer cache, and checks the server binary and Python imports
   without credentials. It does not send Telegram messages.

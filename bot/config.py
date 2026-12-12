@@ -3,7 +3,7 @@
 
 from pathlib import Path
 
-from pydantic import Field, SecretStr
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PARSING_MAX_LEN = 800
@@ -13,7 +13,7 @@ LOCAL_API_URL = "http://127.0.0.1:8081/bot{0}/{1}"
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(extra="ignore")
+    model_config = SettingsConfigDict(extra="ignore", populate_by_name=True)
 
     bot_token: SecretStr = SecretStr("")
     chat_id: str = ""
@@ -25,8 +25,8 @@ class Settings(BaseSettings):
     log_out: bool = False
     api_startup_timeout: int = Field(default=120, gt=0)
     upload_timeout: int = Field(default=1800, gt=0)
-    run_no: int = 0
-    run_id: int = 0
+    run_no: int = Field(default=0, validation_alias=AliasChoices("GITHUB_RUN_NUMBER", "RUN_NO"))
+    run_id: int = Field(default=0, validation_alias=AliasChoices("GITHUB_RUN_ID", "RUN_ID"))
     github_repository: str = ""
     github_sha: str = ""
     github_event_path: str = ""

@@ -41,7 +41,7 @@ inputs:
     default: "1800"
 runs:
   using: docker
-  image: docker://ghcr.io/luyanci/telegram-upload-bot:v0.2.0
+  image: docker://ghcr.io/luyanci/telegram-upload-bot:v0.2.1
   env:
     BOT_TOKEN: ${{ inputs.bot-token }}
     CHAT_ID: ${{ inputs.chat-id }}
@@ -53,7 +53,3 @@ runs:
     LOG_OUT: ${{ inputs.log-out }}
     API_STARTUP_TIMEOUT: ${{ inputs.api-startup-timeout }}
     UPLOAD_TIMEOUT: ${{ inputs.upload-timeout }}
-    RUN_NO: ${{ github.run_number }}
-    RUN_ID: ${{ github.run_id }}
-    GITHUB_API_URL: ${{ github.api_url }}
-    GITHUB_SERVER_URL: ${{ github.server_url }}
