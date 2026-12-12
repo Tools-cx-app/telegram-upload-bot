@@ -1,9 +1,11 @@
 # Telegram upload bot action
 
 Reusable Docker GitHub Action that sends CI or release information and local
-files to Telegram. It builds the official [Telegram Bot API server](https://github.com/tdlib/telegram-bot-api)
+files to Telegram. It pulls a prebuilt image from GitHub Container Registry with
+an already compiled official [Telegram Bot API server](https://github.com/tdlib/telegram-bot-api)
 and runs it in `--local` mode so files can be uploaded as documents up to
-**2,000,000,000 bytes per file**.
+**2,000,000,000 bytes per file**. Upload jobs only pull and start the image;
+they do not compile TDLib or install Python dependencies.
 
 The Python application uses [pyTelegramBotAPI](https://github.com/eternnoir/pyTelegramBotAPI)
 for Telegram requests and [Rich](https://github.com/Textualize/rich) for logs and
@@ -60,8 +62,10 @@ The previous `artifact-names`, `files`, and `github-token` inputs are replaced b
 
 ## Setup
 
-Use a **Linux runner**, such as `ubuntu-latest`. GitHub Docker container actions
-are not supported on Windows or macOS runners.
+Use a **Linux x64 runner**, such as `ubuntu-latest`. The published image targets
+`linux/amd64`; GitHub Docker container actions are not supported on Windows or
+macOS runners. The image must be published and publicly pullable before using
+this action; see [Publishing the action image](#publishing-the-action-image).
 
 Create these repository secrets in **Settings → Secrets and variables → Actions**:
 
@@ -138,7 +142,7 @@ jobs:
           git archive --format=zip --output=dist/source.zip HEAD
 
       - name: Send CI notification and files
-        uses: Tools-cx-app/telegram-upload-bot@master
+        uses: luyanci/telegram-upload-bot@v0.2.0
         with:
           bot-token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           chat-id: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -192,7 +196,7 @@ jobs:
         run: gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir dist --pattern '*.zip'
 
       - name: Send release notification and files
-        uses: Tools-cx-app/telegram-upload-bot@master
+        uses: luyanci/telegram-upload-bot@v0.2.0
         with:
           bot-token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           chat-id: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -207,13 +211,48 @@ If the release job has already built the files, pass those output paths directly
 and omit the download step. Leave `path` empty for a summary-only release
 notification.
 
+## Publishing the action image
+
+`action.yml` uses `docker://ghcr.io/luyanci/telegram-upload-bot:v0.2.0`.
+The image contains both the compiled Bot API server and the installed Python
+application. Updating Python source in the repository takes effect after
+publishing a corresponding image and updating the action's image reference.
+
+To bootstrap the current version:
+
+1. Push the image publishing workflow to the repository's default branch so its
+   **Run workflow** button becomes available in GitHub Actions. The manual run
+   can then select the branch containing these changes.
+2. Run **Publish action image**. It tests Python, builds with a GitHub Actions
+   layer cache, checks the compiled binary and installed package, then pushes
+   `v0.2.0` and an exact `sha-<commit>` image tag to GHCR. The workflow's
+   `GITHUB_TOKEN` has `packages: write`; no separate registry secret is needed.
+3. In the GHCR package settings, set package visibility to **Public** and verify
+   `docker pull ghcr.io/luyanci/telegram-upload-bot:v0.2.0` works without login.
+   New packages can be private even when the source repository is public.
+4. Publish/use the matching Git tag `v0.2.0`. Pushing a `v*` tag also triggers the
+   publishing workflow. When triggered by a tag, wait for publishing to succeed
+   before consuming that action version.
+
+For later releases, bump the version in `pyproject.toml`, update the image tag in
+`action.yml`, and refresh `poetry.lock`. Then publish the matching Git tag. The
+workflow checks that the repository, project version, Git tag (when present),
+and action image reference agree before compiling. When forking, also change
+`action.yml` to use your lowercase `ghcr.io/<owner>/<repository>` image name.
+For a fixed version, keep the action Git tag and versioned image unchanged;
+use a new version for code updates.
+
+A missing or private image makes the upload action fail to pull; it does not
+fall back to compiling from source. Compilation is limited to image publishing,
+Docker validation, or an explicit local source build.
+
 ## Run locally with Docker
 
-Build the image and mount the directory containing the files. Set credentials in
-your shell environment before running the container:
+Pull the published image and mount the directory containing the files. Set
+credentials in your shell environment before running the container:
 
 ```bash
-docker build --build-arg CMAKE_BUILD_PARALLEL_LEVEL=2 -t telegram-upload-bot .
+docker pull ghcr.io/luyanci/telegram-upload-bot:v0.2.0
 
 docker run --rm \
   -e BOT_TOKEN \
@@ -225,7 +264,7 @@ docker run --rm \
   -e UPLOAD_PATH='dist/*.zip,reports/' \
   -e TAGS=local \
   -v "$PWD:/workspace:ro" \
-  telegram-upload-bot
+  ghcr.io/luyanci/telegram-upload-bot:v0.2.0
 ```
 
 Add `-e LOG_OUT=true` only for the initial cloud-to-local migration. The optional
@@ -242,8 +281,13 @@ python -m pip install .
 python -m unittest discover -s tests -v
 ```
 
-After building the image, check the compiled server and installed package without
-Telegram credentials:
+For a source build, compile the image explicitly (the first build can be slow):
+
+```bash
+docker build --build-arg CMAKE_BUILD_PARALLEL_LEVEL=2 -t telegram-upload-bot .
+```
+
+Then check the compiled server and installed package without Telegram credentials:
 
 ```bash
 docker run --rm --entrypoint telegram-bot-api telegram-upload-bot --version
@@ -258,13 +302,17 @@ docker run --rm --workdir /tmp --entrypoint python telegram-upload-bot \
   with its recursive TDLib submodules. The builder uses Debian bookworm, CMake
   Release, g++, OpenSSL, zlib, and gperf. The runtime is `python:3.12-slim-bookworm`
   with the installed Python package and compiled `telegram-bot-api` binary.
-- A cold TDLib build can take tens of minutes and substantial memory. It happens
-  before the action starts, so increasing `api-startup-timeout` does not extend
-  Docker's compilation time. The default compile parallelism is **2**; use
-  `--build-arg CMAKE_BUILD_PARALLEL_LEVEL=1` on a memory-constrained local builder,
-  or increase it on a larger builder. GitHub builds the Docker action from its
-  Dockerfile; do not assume the validation workflow's cache is shared with every
-  consuming workflow.
+- A cold TDLib build can take tens of minutes and substantial memory. It runs
+  during image publishing, Docker validation, or an explicit source build.
+  Upload jobs pull the prebuilt image directly; no CMake or dependency installation
+  runs in the upload path. Hosted runners can still spend time downloading the
+  image and starting the local Bot API server. Increasing `api-startup-timeout`
+  only changes the runtime readiness wait.
+- Image builds share a GitHub Actions cache (`mode=max` includes builder layers),
+  so Python-only changes can reuse the compiled TDLib stage when a cache is
+  available. The default compile parallelism is **2**; use
+  `--build-arg CMAKE_BUILD_PARALLEL_LEVEL=1` for a memory-constrained local builder,
+  or increase it on a larger builder.
 - The Python entry point supervises the local server on `127.0.0.1:8081`, waits
   for readiness, and stops it on success or failure. It passes local file URIs to
   `send_document` so the API server reads files from the same container. No port

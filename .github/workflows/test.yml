@@ -2,6 +2,9 @@ name: Test
 
 on:
   push:
+    # Release tags are built and tested by publish.yml.
+    branches:
+      - "**"
   pull_request:
   workflow_dispatch:
 

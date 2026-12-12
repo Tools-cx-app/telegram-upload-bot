@@ -2,8 +2,6 @@
 
 FROM debian:bookworm-slim AS telegram-bot-api-builder
 
-# Bot API 10.5: the upstream version commit, including its pinned TDLib submodule.
-ARG TELEGRAM_BOT_API_COMMIT=5df614c91dab8662cfbb24a501ec89949fdcfebb
 ARG CMAKE_BUILD_PARALLEL_LEVEL=2
 
 RUN apt-get update \
@@ -20,8 +18,7 @@ RUN apt-get update \
 
 WORKDIR /build
 RUN git clone --filter=blob:none --no-checkout https://github.com/tdlib/telegram-bot-api.git \
-    && git -C telegram-bot-api checkout --detach "${TELEGRAM_BOT_API_COMMIT}" \
-    && test "$(git -C telegram-bot-api rev-parse HEAD)" = "${TELEGRAM_BOT_API_COMMIT}" \
+    && git -C telegram-bot-api checkout master \
     && git -C telegram-bot-api submodule update --init --recursive --depth 1 \
     && cmake -S telegram-bot-api -B telegram-bot-api/build \
         -DCMAKE_BUILD_TYPE=Release \
