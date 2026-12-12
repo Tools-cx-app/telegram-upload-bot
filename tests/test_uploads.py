@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from rich.console import Console
-from telebot import TeleBot, apihelper
+from telebot import TeleBot, apihelper, types
 
 from bot import main
 from bot.config import LOCAL_API_URL, MAX_UPLOAD_SIZE, Settings
@@ -19,6 +19,13 @@ def configured(**overrides):
                   telegram_api_id=123, telegram_api_hash="test-hash")
     values.update(overrides)
     return Settings(**values)
+
+
+def summary(files=()):
+    return types.InputRichMessage(blocks=[
+        types.InputRichBlockParagraph(types.RichTextBold("build & test")),
+        *[types.InputRichBlockDocument(types.InputMediaDocument(media=f.path.as_uri())) for f in files],
+    ])
 
 
 class TestPathResolution(unittest.TestCase):
@@ -87,13 +94,13 @@ class TestUploads(unittest.TestCase):
         self.console = Console(file=io.StringIO())
 
     def test_summary_and_documents_are_sent_as_one_rich_message(self):
-        post(self.client, self.settings, ["<b>build &amp; test</b>"], self.files * 11, self.console)
+        post(self.client, self.settings, summary(self.files * 11), self.files * 11, self.console)
         self.assertEqual([call[0] for call in self.client.method_calls], ["send_rich_message"])
         call = self.client.send_rich_message.call_args.kwargs
         self.assertEqual(call["chat_id"], self.settings.chat_id)
         blocks = call["rich_message"].to_dict()["blocks"]
         self.assertEqual([b["type"] for b in blocks], ["paragraph"] + ["document"] * 11)
-        self.assertEqual(blocks[0]["text"], [{"type": "bold", "text": ["build & test"]}])
+        self.assertEqual(blocks[0]["text"], {"type": "bold", "text": "build & test"})
         documents = [b for b in blocks if b["type"] == "document"]
         self.assertEqual(len(documents), 11)
         self.assertEqual(documents[0]["document"]["media"], self.path.resolve().as_uri())
@@ -112,7 +119,7 @@ class TestUploads(unittest.TestCase):
             apihelper, "CUSTOM_REQUEST_SENDER", transport
         ):
             client = TeleBot(self.settings.bot_token.get_secret_value(), threaded=False)
-            post(client, self.settings, ["summary"], self.files, self.console)
+            post(client, self.settings, summary(self.files), self.files, self.console)
         call = transport.call_args
         self.assertEqual(call.args[1], "http://127.0.0.1:8081/bot123456:test-token/sendRichMessage")
         payload = json.loads(call.kwargs["params"]["rich_message"])
@@ -122,25 +129,25 @@ class TestUploads(unittest.TestCase):
 
     def test_generated_ci_and_release_blocks_preserve_content(self):
         from bot.msg_gen import generate_msg_ci, generate_msg_release
-        from bot.rich_message import build_rich_message
 
         settings = configured(github_repository="owner/repo", github_sha="abcdef1")
         payload = {"commits": [{"id": "abcdef1", "message": "Fix <build> & test"}],
                    "release": {"name": "App & tools", "tag_name": "v1"}}
         with patch("bot.msg_gen.load_event_payload", return_value=payload):
             for generate in (generate_msg_ci, generate_msg_release):
-                rich = build_rich_message(generate(settings, self.files), self.files)
+                rich = generate(settings, self.files)
                 serialized, uploads = rich.convert_input_rich_message()
                 self.assertIn("document", serialized)
                 self.assertFalse(uploads)
                 blocks = rich.to_dict()["blocks"]
                 self.assertEqual(blocks[0]["type"], "paragraph")
-                self.assertEqual(blocks[1]["document"]["media"], self.path.resolve().as_uri())
+                index = 2 if generate is generate_msg_ci else 1
+                self.assertEqual(blocks[index]["document"]["media"], self.path.resolve().as_uri())
                 if generate is generate_msg_release:
                     self.assertIn("App & tools", str(blocks[0]))
                 if generate is generate_msg_ci:
-                    self.assertIn("owner/repo", str(blocks[0]))
-                    self.assertEqual(blocks[2]["type"], "pre")
+                    self.assertIn("owner/repo", str(blocks[1]))
+                    self.assertEqual(blocks[3]["type"], "pre")
                     code = next(b for b in blocks if b["type"] == "pre")
                     self.assertIn("Fix <build> & test", code["text"])
 
@@ -148,11 +155,11 @@ class TestUploads(unittest.TestCase):
         previous = apihelper.READ_TIMEOUT
         self.client.send_rich_message.side_effect = TimeoutError("timeout")
         with self.assertRaises(TimeoutError):
-            post(self.client, self.settings, ["summary"], self.files)
+            post(self.client, self.settings, summary(self.files), self.files)
         self.assertEqual(apihelper.READ_TIMEOUT, previous)
 
     def test_empty_path_sends_only_message(self):
-        post(self.client, self.settings, ["summary"], console=self.console)
+        post(self.client, self.settings, summary(), console=self.console)
         self.client.send_rich_message.assert_called_once()
         self.client.send_document.assert_not_called()
         self.client.send_message.assert_not_called()
@@ -160,7 +167,7 @@ class TestUploads(unittest.TestCase):
     def test_changed_file_fails_before_document_send(self):
         self.path.write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "changed since validation"):
-            post(self.client, self.settings, ["summary"], self.files, self.console)
+            post(self.client, self.settings, summary(self.files), self.files, self.console)
         self.client.send_document.assert_not_called()
         self.client.send_message.assert_not_called()
 
@@ -170,14 +177,14 @@ class TestUploads(unittest.TestCase):
         })
         self.client.send_rich_message.side_effect = [error, MagicMock()]
         with patch("bot.telegram.time.sleep") as sleep:
-            post(self.client, self.settings, ["summary"], self.files, self.console)
+            post(self.client, self.settings, summary(self.files), self.files, self.console)
         self.assertEqual(self.client.send_rich_message.call_count, 2)
         sleep.assert_called_once_with(2)
 
     def test_network_failure_is_not_retried(self):
         self.client.send_rich_message.side_effect = TimeoutError("upload timed out")
         with self.assertRaises(TimeoutError):
-            post(self.client, self.settings, ["summary"], self.files, self.console)
+            post(self.client, self.settings, summary(self.files), self.files, self.console)
         self.assertEqual(self.client.send_rich_message.call_count, 1)
 
     def test_main_validates_paths_before_starting_server_or_sending(self):
@@ -199,7 +206,7 @@ class TestUploads(unittest.TestCase):
                 state.append("stopped")
         settings = configured(upload_path=str(self.path))
         with patch("bot.local_api.local_bot", server), patch(
-            "bot.msg_gen.generate_msg_ci", return_value=["summary"]
+            "bot.msg_gen.generate_msg_ci", return_value=summary(self.files)
         ), patch("bot.telegram.post", side_effect=RuntimeError("send failed")):
             with self.assertRaisesRegex(RuntimeError, "send failed"):
                 main(settings)

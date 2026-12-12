@@ -16,8 +16,8 @@ def split_values(value: str) -> list[str]:
     ))
 
 
-def parse_git_log(log: str) -> str:
-    """Render newest-first records in chronological order, within an HTML budget."""
+def parse_git_log(log: str, *, escape_html: bool = True) -> str:
+    """Render newest-first records in chronological order, within the text budget."""
     lines = [line for line in log.splitlines() if line.strip()]
     if not lines:
         return "No commit found"
@@ -26,12 +26,12 @@ def parse_git_log(log: str) -> str:
     # Reserve room for the omitted-commits indicator.
     budget = PARSING_MAX_LEN - 80
     for line in lines:
-        safe = escape(line, quote=False)
+        safe = escape(line, quote=False) if escape_html else line
         if length + len(safe) + 1 > budget:
             if not parsed:
                 fragment = ""
                 for char in line:
-                    escaped = escape(char, quote=False)
+                    escaped = escape(char, quote=False) if escape_html else char
                     if len(fragment) + len(escaped) > budget - 1:
                         break
                     fragment += escaped

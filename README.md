@@ -17,6 +17,13 @@ only the rich summary. This requires a Bot API server supporting
 `sendRichMessage` and document rich blocks; rebuild the action image to include
 the new Python code and a current upstream Bot API server.
 
+Messages are composed directly with pyTelegramBotAPI's `InputRichMessage` and
+rich block types. Attachments appear after the repository link in CI messages
+and after the title in release messages. When the total file count is greater
+than `fold-threshold` (default 4), a closed details block labeled `Files (N)`
+contains the documents. Exactly 4 files remain expanded with the default.
+File names are displayed by the document blocks without a duplicate text list.
+
 ## Inputs
 
 | Input | Required | Default | Description |
@@ -28,6 +35,7 @@ the new Python code and a current upstream Bot API server.
 | `is-release` | No | `false` | Send release information instead of CI information |
 | `path` | No | Empty | Workspace files, directories or glob patterns, separated by newlines or commas |
 | `tags` | No | Empty | Custom tags, separated by newlines or commas; a leading `#` is optional |
+| `fold-threshold` | No | `4` | Collapse attachments when the total file count exceeds this number; `0` collapses any nonempty set |
 | `log-out` | No | `false` | Call the cloud Bot API `logOut` before starting the local server when migrating from the cloud |
 | `api-startup-timeout` | No | `120` | Seconds to wait for the local Bot API server to become ready |
 | `upload-timeout` | No | `1800` | Read timeout in seconds for the rich message request |
@@ -153,7 +161,7 @@ jobs:
           git archive --format=zip --output=dist/source.zip HEAD
 
       - name: Send CI notification and files
-        uses: luyanci/telegram-upload-bot@v0.2.1
+        uses: Tools-cx-app/telegram-upload-bot@v0.2.1
         with:
           bot-token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           chat-id: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -209,7 +217,7 @@ jobs:
         run: gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir dist --pattern '*.zip'
 
       - name: Send release notification and files
-        uses: luyanci/telegram-upload-bot@v0.2.1
+        uses: Tools-cx-app/telegram-upload-bot@v0.2.1
         with:
           bot-token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           chat-id: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -227,7 +235,7 @@ notification.
 
 ## Publishing the action image
 
-`action.yml` uses `docker://ghcr.io/luyanci/telegram-upload-bot:v0.2.1`.
+`action.yml` uses `docker://ghcr.io/tools-cx-app/telegram-upload-bot:v0.2.1`.
 The image contains both the compiled Bot API server and the installed Python
 application. The Dockerfile checks out upstream `master` when the builder stage
 runs. A new image build can include newer Bot API and TDLib changes; a cached
@@ -248,7 +256,7 @@ To bootstrap the current version:
    action repository's commit, not the upstream Bot API revision. The workflow's
    `GITHUB_TOKEN` has `packages: write`; no separate registry secret is needed.
 3. In the GHCR package settings, set package visibility to **Public** and verify
-   `docker pull ghcr.io/luyanci/telegram-upload-bot:v0.2.1` works without login.
+   `docker pull ghcr.io/tools-cx-app/telegram-upload-bot:v0.2.1` works without login.
    New packages can be private even when the source repository is public.
 4. Publish/use the matching Git tag `v0.2.1`. Pushing a `v*` tag also triggers the
    publishing workflow. When triggered by a tag, wait for publishing to succeed
@@ -280,7 +288,7 @@ by `action.yml`, so direct Docker or Python execution must provide them explicit
 (either the same values listed above or your own application credentials):
 
 ```bash
-docker pull ghcr.io/luyanci/telegram-upload-bot:v0.2.1
+docker pull ghcr.io/tools-cx-app/telegram-upload-bot:v0.2.1
 
 docker run --rm \
   -e BOT_TOKEN \
@@ -292,12 +300,12 @@ docker run --rm \
   -e UPLOAD_PATH='dist/*.zip,reports/' \
   -e TAGS=local \
   -v "$PWD:/workspace:ro" \
-  ghcr.io/luyanci/telegram-upload-bot:v0.2.1
+  ghcr.io/tools-cx-app/telegram-upload-bot:v0.2.1
 ```
 
 Add `-e LOG_OUT=true` only for the initial cloud-to-local migration. The optional
 environment variables match the action inputs: `IS_RELEASE`, `TAGS`, `LOG_OUT`,
-`API_STARTUP_TIMEOUT`, and `UPLOAD_TIMEOUT`. `UPLOAD_PATH` corresponds to `path`.
+`API_STARTUP_TIMEOUT`, `FOLD_THRESHOLD`, and `UPLOAD_TIMEOUT`. `UPLOAD_PATH` corresponds to `path`.
 Set `UPLOAD_PATH` to an empty string to send only the summary.
 
 ## Development checks

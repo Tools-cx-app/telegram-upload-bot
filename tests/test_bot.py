@@ -6,11 +6,10 @@ import os
 import subprocess
 import tempfile
 import unittest
-from html.parser import HTMLParser
 from pathlib import Path
 from unittest.mock import patch
 
-from bot.config import MESSAGE_MAX_LEN, PARSING_MAX_LEN, Settings
+from bot.config import PARSING_MAX_LEN, Settings
 from bot.files import UploadFile
 from bot.gh_helpers import (
     get_commits_from_event,
@@ -65,7 +64,7 @@ class TestSettings(unittest.TestCase):
         self.assertEqual(settings.github_server_url, "https://github.example.com")
         self.assertEqual(settings.github_workspace, Path("nonexistent-workspace"))
         with patch("bot.msg_gen.load_event_payload", return_value={}):
-            message = "\n".join(generate_msg_ci(settings))
+            message = generate_msg_ci(settings).to_json()
         self.assertIn("https://github.example.com/caller/project/actions/runs/987654321", message)
         self.assertIn("#ci_73", message)
 
@@ -91,7 +90,6 @@ class TestParsing(unittest.TestCase):
     def test_real_newlines_html_and_order(self):
         result = parse_git_log("2222222 second <tag> & value\n1111111 first")
         self.assertEqual(result, "1111111 first\n2222222 second &lt;tag&gt; &amp; value")
-        self.assertNotIn("\\n", result)
         self.assertEqual(parse_git_log(" \n\n "), "No commit found")
 
     def test_truncation_never_splits_html_entities(self):
@@ -149,41 +147,39 @@ class TestEventAndGit(unittest.TestCase):
             self.assertEqual(get_git_log(settings, "missing-base", head), "")
 
 
-class BalancedHTML(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.stack = []
-
-    def handle_starttag(self, tag, attrs):
-        self.stack.append(tag)
-
-    def handle_endtag(self, tag):
-        if not self.stack or self.stack.pop() != tag:
-            raise AssertionError(f"Unbalanced HTML tag: {tag}")
-
-
 class TestMessages(unittest.TestCase):
-    def test_ci_html_escaping_files_tags_and_event_fallback(self):
+    def test_native_blocks_preserve_literal_entities_and_blank_lines(self):
+        from telebot import types
+        payload = {"commits": [{"id": "abcdef123", "message": "Keep &lt;literal&gt; <tag> & value"}]}
+        with patch("bot.msg_gen.load_event_payload", return_value=payload):
+            message = generate_msg_ci(configured(tags="a<&"))
+        self.assertIsInstance(message, types.InputRichMessage)
+        self.assertIsNone(message.html)
+        code = next(block for block in message.blocks if isinstance(block, types.InputRichBlockPreformatted))
+        self.assertIn("Keep &lt;literal&gt; <tag> & value", code.text)
+        self.assertEqual(parse_git_log("222 second\n\n111 first", escape_html=False),
+                         "111 first\n222 second")
+
+    def test_ci_native_text_files_tags_and_event_fallback(self):
         settings = configured(tags="preview, stable\npreview")
         payload = {"commits": [{"id": "abcdef123", "message": "Fix <build> & test"}]}
-        files = [UploadFile(Path('app <x> & "tools".zip'), 1200)]
+        files = [UploadFile(Path('app <x> & "tools".zip').resolve(), 1200)]
         with patch("bot.msg_gen.load_event_payload", return_value=payload):
-            result = "\n".join(generate_msg_ci(settings, files))
-        self.assertIn("Fix &lt;build&gt; &amp; test", result)
-        self.assertNotIn("app &lt;x&gt;", result)
+            result = generate_msg_ci(settings, files).to_json()
+        self.assertIn("Fix <build> & test", result)
+        self.assertIn(files[0].path.as_uri(), result)
         self.assertNotIn("Files (", result)
         self.assertLess(result.index("#stable"), result.index("#ci_42"))
         self.assertEqual(result.count("#preview"), 1)
-        self.assertNotIn("\\n", result)
 
-    def test_link_query_parameters_are_escaped_once(self):
+    def test_link_query_parameters_preserved(self):
         payload = {
             "commits": [{"id": "abcdef123", "message": "Build"}],
             "head_commit": {"url": 'https://host/commit/test?a=1&b="two"'},
         }
         with patch("bot.msg_gen.load_event_payload", return_value=payload):
-            result = "\n".join(generate_msg_ci(configured()))
-        self.assertIn('href="https://host/commit/test?a=1&amp;b=&quot;two&quot;"', result)
+            result = generate_msg_ci(configured()).to_json()
+        self.assertIn('https://host/commit/test?a=1&b=\\"two\\"', result)
         self.assertNotIn("&amp;amp;", result)
 
     def test_compare_and_git_fallbacks(self):
@@ -192,19 +188,19 @@ class TestMessages(unittest.TestCase):
         with patch("bot.msg_gen.load_event_payload", return_value=payload), patch(
             "bot.msg_gen.get_git_log", return_value="abcdef1 compared commit"
         ):
-            result = "\n".join(generate_msg_ci(settings))
+            result = generate_msg_ci(settings).to_json()
         self.assertIn("compared commit", result)
         self.assertIn("https://host/compare/base...head", result)
         with patch("bot.msg_gen.load_event_payload", return_value={}), patch(
             "bot.msg_gen.get_git_log", return_value=""
         ), patch("bot.msg_gen.run_git", return_value="abcdef1 single commit"):
-            self.assertIn("single commit", "\n".join(generate_msg_ci(settings)))
+            self.assertIn("single commit", generate_msg_ci(settings).to_json())
 
-    def test_release_tag_url_and_name_are_escaped(self):
+    def test_release_tag_url_and_name_preserved(self):
         payload = {"release": {"tag_name": "v1/test", "name": "App <release> & stable"}}
         with patch("bot.msg_gen.load_event_payload", return_value=payload):
-            result = "\n".join(generate_msg_release(configured(is_release=True)))
-        self.assertIn("App &lt;release&gt; &amp; stable", result)
+            result = generate_msg_release(configured(is_release=True)).to_json()
+        self.assertIn("App <release> & stable", result)
         self.assertIn("/releases/tag/v1%2Ftest", result)
         self.assertNotIn("/actions/runs/", result)
 
@@ -215,21 +211,53 @@ class TestMessages(unittest.TestCase):
         with patch("bot.msg_gen.load_event_payload", return_value={}), patch(
             "bot.gh_helpers.run_git", return_value=""
         ):
-            result = "\n".join(generate_msg_release(configured()))
-        self.assertIn('href="https://github.com/test/repo/releases"', result)
+            result = generate_msg_release(configured()).to_json()
+        self.assertIn("https://github.com/test/repo/releases", result)
 
-    def test_files_do_not_add_a_duplicate_list_to_release_summary(self):
-        files = [UploadFile(Path(f'app-{i}-<&😀>.zip'), 1024) for i in range(180)]
+    def test_files_are_documents_in_original_position_without_duplicate_list(self):
+        files = [UploadFile(Path(f'app-{i}-<&😀>.zip').resolve(), 1024) for i in range(180)]
         with patch("bot.msg_gen.load_event_payload", return_value={}):
-            messages = generate_msg_release(configured(github_ref="refs/tags/v1"), files)
-        self.assertEqual(len(messages), 1)
-        for message in messages:
-            self.assertLessEqual(len(message.encode("utf-16-le")) // 2, MESSAGE_MAX_LEN)
-            parser = BalancedHTML()
-            parser.feed(message)
-            self.assertEqual(parser.stack, [])
-        self.assertNotIn("app-", "\n".join(messages))
-        self.assertNotIn("Files (", "\n".join(messages))
+            message = generate_msg_release(configured(github_ref="refs/tags/v1", fold_threshold=180), files)
+        blocks = message.to_dict()["blocks"]
+        self.assertEqual(blocks[0]["type"], "paragraph")
+        self.assertEqual([b["type"] for b in blocks[1:181]], ["document"] * 180)
+        self.assertEqual([b["document"]["media"] for b in blocks[1:181]],
+                         [file.path.as_uri() for file in files])
+        paragraphs = str([b for b in blocks if b["type"] == "paragraph"])
+        self.assertNotIn("app-", paragraphs)
+        self.assertNotIn("Files (", paragraphs)
+
+    def test_file_folding_threshold_and_sdk_serialization(self):
+        from telebot import types
+        for generate, position in ((generate_msg_ci, 2), (generate_msg_release, 1)):
+            for threshold, count in ((4, 0), (4, 4), (4, 5), (0, 1), (6, 5)):
+                with self.subTest(generate=generate.__name__, threshold=threshold, count=count):
+                    files = [UploadFile(Path(f"app-{i}.zip").resolve(), 1024) for i in range(count)]
+                    with patch("bot.msg_gen.load_event_payload", return_value={}):
+                        message = generate(configured(fold_threshold=threshold), files)
+                    blocks = message.to_dict()["blocks"]
+                    if count > threshold:
+                        details = blocks[position]
+                        self.assertEqual(details["type"], "details")
+                        self.assertFalse(details["is_open"])
+                        self.assertEqual(details["summary"], f"Files ({count})")
+                        documents = details["blocks"]
+                    else:
+                        self.assertFalse(any(b["type"] == "details" for b in blocks))
+                        documents = blocks[position:position + count]
+                    self.assertEqual([b["document"]["media"] for b in documents],
+                                     [file.path.as_uri() for file in files])
+                    serialized, uploads = message.convert_input_rich_message()
+                    self.assertEqual(json.loads(serialized), message.to_dict())
+                    self.assertFalse(uploads)
+
+    def test_fold_threshold_configuration(self):
+        self.assertEqual(configured().fold_threshold, 4)
+        with patch.dict(os.environ, {"FOLD_THRESHOLD": "7"}):
+            self.assertEqual(configured().fold_threshold, 7)
+        for value in (-1, "invalid"):
+            with self.assertRaises(ValueError):
+                configured(fold_threshold=value)
 
 
 if __name__ == "__main__":

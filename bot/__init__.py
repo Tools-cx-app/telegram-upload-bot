@@ -20,8 +20,8 @@ def main(settings: Settings | None = None) -> None:
     settings.validate_runtime()
     files = resolve_files(settings.upload_path, settings.github_workspace)
     generate = generate_msg_release if settings.is_release else generate_msg_ci
-    messages = generate(settings, files)
-    logger.info("Prepared %s file(s) and %s notification message(s)", len(files), len(messages))
+    message = generate(settings, files)
+    logger.info("Prepared %s file(s) and %s rich message block(s)", len(files), len(message.blocks or []))
     with local_bot(settings) as client:
-        post(client, settings, messages, files, console=Console(stderr=True))
+        post(client, settings, message, files, console=Console(stderr=True))
     logger.info("Telegram notification and uploads completed")

@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     upload_path: str = ""
     is_release: bool = False
     tags: str = ""
+    fold_threshold: int = Field(default=4, ge=0)
     log_out: bool = False
     api_startup_timeout: int = Field(default=120, gt=0)
     upload_timeout: int = Field(default=1800, gt=0)

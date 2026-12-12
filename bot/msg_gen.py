@@ -1,13 +1,12 @@
 # Copyright (C) 2026 meta-magic_mount-rs developers
 # SPDX-License-Identifier: GPL-v3
 
-from html import escape
 from typing import Sequence
 from urllib.parse import quote
 
-from telebot import formatting
+from telebot import types
 
-from .config import MESSAGE_MAX_LEN, Settings
+from .config import Settings
 from .files import UploadFile
 from .gh_helpers import (
     get_commits_from_event,
@@ -25,38 +24,27 @@ def _truncate(value: str, limit: int = 160) -> str:
     return value if len(value) <= limit else value[:limit - 1] + "…"
 
 
-def _link(label: str, url: str) -> str:
-    return formatting.hlink(label, url)
+def _link(label: str, url: str) -> types.InputRichBlockParagraph:
+    return types.InputRichBlockParagraph(types.RichTextUrl(label, url))
 
 
-def _tags_text(value: str) -> str:
+def _tag_blocks(value: str) -> list[types.InputRichBlock]:
     tags = dict.fromkeys(tag.removeprefix("#").strip() for tag in split_values(value))
-    return "\n".join(escape(f"#{_truncate(tag, 80)}") for tag in tags if tag)
+    return [types.InputRichBlockParagraph(f"#{_truncate(tag, 80)}") for tag in tags if tag]
 
 
-def _chunks(blocks: Sequence[str]) -> list[str]:
-    """Split at complete HTML block boundaries; never cut a tag or entity."""
-    messages: list[str] = []
-    current = ""
-    for block in blocks:
-        if not block:
-            continue
-        if len(block.encode("utf-16-le")) // 2 > MESSAGE_MAX_LEN:
-            raise ValueError("A notification section is too long for Telegram")
-        candidate = f"{current}\n\n{block}" if current else block
-        # The encoded markup is counted too, keeping this conservatively below
-        # Telegram's parsed UTF-16 text limit, including emoji and escaped HTML.
-        if len(candidate.encode("utf-16-le")) // 2 > MESSAGE_MAX_LEN:
-            messages.append(current)
-            current = block
-        else:
-            current = candidate
-    if current:
-        messages.append(current)
-    return messages
+def _file_blocks(files: Sequence[UploadFile], threshold: int) -> list[types.InputRichBlock]:
+    documents = [types.InputRichBlockDocument(types.InputMediaDocument(
+        media=file.path.as_uri(), disable_content_type_detection=True,
+    )) for file in files]
+    if len(files) > threshold:
+        return [types.InputRichBlockDetails(
+            summary=f"Files ({len(files)})", blocks=documents, is_open=False,
+        )]
+    return documents
 
 
-def generate_msg_ci(settings: Settings, files: Sequence[UploadFile] = ()) -> list[str]:
+def generate_msg_ci(settings: Settings, files: Sequence[UploadFile] = ()) -> types.InputRichMessage:
     payload = load_event_payload(settings)
     repo_url = repository_url(settings, payload)
     before = payload.get("before", "")
@@ -77,19 +65,19 @@ def generate_msg_ci(settings: Settings, files: Sequence[UploadFile] = ()) -> lis
             f"{repo_url}/compare/{quote(before, safe='')}...{quote(settings.github_sha, safe='')}"
         )
     blocks = [
-        formatting.hbold("New push to GitHub"),
+        types.InputRichBlockParagraph(types.RichTextBold("New push to GitHub")),
         _link(_truncate(settings.github_repository or "Repository"), repo_url),
-        "<attachments />" if files else "",
-        formatting.hpre(parse_git_log(history), escape=False, language="git"),
+        *_file_blocks(files, settings.fold_threshold),
+        types.InputRichBlockPreformatted(parse_git_log(history, escape_html=False), language="git"),
         _link("See commit detail", commit_url),
     ]
-    blocks.extend(_tags_text(settings.tags).splitlines())
+    blocks.extend(_tag_blocks(settings.tags))
     if settings.run_id:
         blocks.append(_link(f"#ci_{settings.run_no}", f"{repo_url}/actions/runs/{settings.run_id}"))
-    return _chunks(blocks)
+    return types.InputRichMessage(blocks=blocks)
 
 
-def generate_msg_release(settings: Settings, files: Sequence[UploadFile] = ()) -> list[str]:
+def generate_msg_release(settings: Settings, files: Sequence[UploadFile] = ()) -> types.InputRichMessage:
     payload = load_event_payload(settings)
     tag = get_release_tag(settings, payload)
     name = payload.get("release", {}).get("name") or tag or "release"
@@ -97,9 +85,9 @@ def generate_msg_release(settings: Settings, files: Sequence[UploadFile] = ()) -
     if tag:
         url += f"/tag/{quote(tag, safe='')}"
     blocks = [
-        f"New release available: {formatting.hbold(_truncate(name))}",
-        "<attachments />" if files else "",
+        types.InputRichBlockParagraph(["New release available: ", types.RichTextBold(_truncate(name))]),
+        *_file_blocks(files, settings.fold_threshold),
     ]
-    blocks.extend(_tags_text(settings.tags).splitlines())
+    blocks.extend(_tag_blocks(settings.tags))
     blocks.append(_link("Release detail", url))
-    return _chunks(blocks)
+    return types.InputRichMessage(blocks=blocks)

@@ -31,6 +31,10 @@ inputs:
     description: Call the cloud Bot API logOut before starting the local server; enable only when migrating from the cloud
     required: false
     default: "false"
+  fold-threshold:
+    description: Fold attachments when the total file count exceeds this number; 0 folds all nonempty attachments
+    required: false
+    default: "4"
   api-startup-timeout:
     description: Seconds to wait for the local Bot API server to become ready
     required: false
@@ -41,7 +45,7 @@ inputs:
     default: "1800"
 runs:
   using: docker
-  image: docker://ghcr.io/luyanci/telegram-upload-bot:v0.2.1
+  image: docker://ghcr.io/tools-cx-app/telegram-upload-bot:v0.2.1
   env:
     BOT_TOKEN: ${{ inputs.bot-token }}
     CHAT_ID: ${{ inputs.chat-id }}
@@ -50,6 +54,7 @@ runs:
     IS_RELEASE: ${{ inputs.is-release }}
     UPLOAD_PATH: ${{ inputs.path }}
     TAGS: ${{ inputs.tags }}
+    FOLD_THRESHOLD: ${{ inputs.fold-threshold }}
     LOG_OUT: ${{ inputs.log-out }}
     API_STARTUP_TIMEOUT: ${{ inputs.api-startup-timeout }}
     UPLOAD_TIMEOUT: ${{ inputs.upload-timeout }}

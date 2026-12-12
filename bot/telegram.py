@@ -6,7 +6,7 @@ import time
 from typing import Callable, Sequence, TypeVar
 
 from rich.console import Console
-from telebot import TeleBot, apihelper
+from telebot import TeleBot, apihelper, types
 
 from .config import Settings
 from .files import UploadFile
@@ -35,17 +35,14 @@ def _send_with_retry(operation: Callable[[], T]) -> T:
 def post(
     client: TeleBot,
     settings: Settings,
-    messages: Sequence[str],
+    message: types.InputRichMessage,
     files: Sequence[UploadFile] = (),
     console: Console | None = None,
 ) -> None:
-    from .rich_message import build_rich_message
-
     for file in files:
         current = UploadFile.from_path(file.path)
         if current.size != file.size:
             raise ValueError(f"Upload file changed since validation: {file.path.name}")
-    message = build_rich_message(messages, files)
     # send_rich_message does not expose a per-call timeout in the SDK.
     previous = apihelper.READ_TIMEOUT
     apihelper.READ_TIMEOUT = settings.upload_timeout
