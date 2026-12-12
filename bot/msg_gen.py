@@ -5,7 +5,6 @@ from html import escape
 from typing import Sequence
 from urllib.parse import quote
 
-from rich.filesize import decimal
 from telebot import formatting
 
 from .config import MESSAGE_MAX_LEN, Settings
@@ -57,16 +56,6 @@ def _chunks(blocks: Sequence[str]) -> list[str]:
     return messages
 
 
-def _file_blocks(files: Sequence[UploadFile]) -> list[str]:
-    if not files:
-        return []
-    blocks = [formatting.hbold(f"Files ({len(files)})")]
-    for file in files:
-        name = formatting.hcode(_truncate(file.path.name, 240))
-        blocks.append(f"📎 {name} · {decimal(file.size)}")
-    return blocks
-
-
 def generate_msg_ci(settings: Settings, files: Sequence[UploadFile] = ()) -> list[str]:
     payload = load_event_payload(settings)
     repo_url = repository_url(settings, payload)
@@ -90,7 +79,6 @@ def generate_msg_ci(settings: Settings, files: Sequence[UploadFile] = ()) -> lis
     blocks = [
         formatting.hbold("New push to GitHub"),
         _link(_truncate(settings.github_repository or "Repository"), repo_url),
-        *_file_blocks(files),
         formatting.hpre(parse_git_log(history), escape=False, language="git"),
         _link("See commit detail", commit_url),
     ]
@@ -109,7 +97,6 @@ def generate_msg_release(settings: Settings, files: Sequence[UploadFile] = ()) -
         url += f"/tag/{quote(tag, safe='')}"
     blocks = [
         f"New release available: {formatting.hbold(_truncate(name))}",
-        *_file_blocks(files),
     ]
     blocks.extend(_tags_text(settings.tags).splitlines())
     blocks.append(_link("Release detail", url))

@@ -170,8 +170,8 @@ class TestMessages(unittest.TestCase):
         with patch("bot.msg_gen.load_event_payload", return_value=payload):
             result = "\n".join(generate_msg_ci(settings, files))
         self.assertIn("Fix &lt;build&gt; &amp; test", result)
-        self.assertIn("app &lt;x&gt; &amp; &quot;tools&quot;.zip", result)
-        self.assertLess(result.index("Files (1)"), result.index("<pre>"))
+        self.assertNotIn("app &lt;x&gt;", result)
+        self.assertNotIn("Files (", result)
         self.assertLess(result.index("#stable"), result.index("#ci_42"))
         self.assertEqual(result.count("#preview"), 1)
         self.assertNotIn("\\n", result)
@@ -218,17 +218,18 @@ class TestMessages(unittest.TestCase):
             result = "\n".join(generate_msg_release(configured()))
         self.assertIn('href="https://github.com/test/repo/releases"', result)
 
-    def test_many_files_split_at_balanced_html_boundaries(self):
+    def test_files_do_not_add_a_duplicate_list_to_release_summary(self):
         files = [UploadFile(Path(f'app-{i}-<&😀>.zip'), 1024) for i in range(180)]
         with patch("bot.msg_gen.load_event_payload", return_value={}):
             messages = generate_msg_release(configured(github_ref="refs/tags/v1"), files)
-        self.assertGreater(len(messages), 1)
+        self.assertEqual(len(messages), 1)
         for message in messages:
             self.assertLessEqual(len(message.encode("utf-16-le")) // 2, MESSAGE_MAX_LEN)
             parser = BalancedHTML()
             parser.feed(message)
             self.assertEqual(parser.stack, [])
-        self.assertIn("app-179", "\n".join(messages))
+        self.assertNotIn("app-", "\n".join(messages))
+        self.assertNotIn("Files (", "\n".join(messages))
 
 
 if __name__ == "__main__":
