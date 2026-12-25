@@ -48,7 +48,9 @@ def post(
     apihelper.READ_TIMEOUT = settings.upload_timeout
     try:
         _send_with_retry(lambda: client.send_rich_message(
-            chat_id=settings.chat_id, rich_message=message,
+            chat_id=settings.chat_id,
+            message_thread_id=settings.topic_id,
+            rich_message=message,
         ))
     finally:
         apihelper.READ_TIMEOUT = previous

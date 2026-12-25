@@ -30,6 +30,7 @@ File names are displayed by the document blocks without a duplicate text list.
 | --- | --- | --- | --- |
 | `bot-token` | Yes | — | Telegram bot token, usually from `secrets` |
 | `chat-id` | Yes | — | Telegram chat ID or channel username, such as `@my_channel` |
+| `topic_id` | No | Empty | Positive integer identifying a forum topic in `chat-id`. Use the `message_thread_id` from a message in that topic. |
 | `api-id` | No | `21724` | Telegram application API ID from [my.telegram.org](https://my.telegram.org); override the default when needed |
 | `api-hash` | No | `3e0cb5efcd52300aec5994fdfc5bdc16` | Telegram application API hash from [my.telegram.org](https://my.telegram.org); override the default when needed |
 | `is-release` | No | `false` | Send release information instead of CI information |
@@ -161,10 +162,11 @@ jobs:
           git archive --format=zip --output=dist/source.zip HEAD
 
       - name: Send CI notification and files
-        uses: Tools-cx-app/telegram-upload-bot@v0.2.1
+        uses: Tools-cx-app/telegram-upload-bot@v0.3.0
         with:
           bot-token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           chat-id: ${{ secrets.TELEGRAM_CHAT_ID }}
+          # topic_id: "42"  # Send the summary and files to this forum topic.
           # Optional: override the built-in application credentials.
           # api-id: ${{ secrets.TELEGRAM_API_ID }}
           # api-hash: ${{ secrets.TELEGRAM_API_HASH }}
@@ -217,10 +219,11 @@ jobs:
         run: gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir dist --pattern '*.zip'
 
       - name: Send release notification and files
-        uses: Tools-cx-app/telegram-upload-bot@v0.2.1
+        uses: Tools-cx-app/telegram-upload-bot@v0.3.0
         with:
           bot-token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           chat-id: ${{ secrets.TELEGRAM_CHAT_ID }}
+          # topic_id: "42"
           # Optional: override the built-in application credentials.
           # api-id: ${{ secrets.TELEGRAM_API_ID }}
           # api-hash: ${{ secrets.TELEGRAM_API_HASH }}
@@ -235,13 +238,13 @@ notification.
 
 ## Publishing the action image
 
-`action.yml` uses `docker://ghcr.io/tools-cx-app/telegram-upload-bot:v0.2.1`.
+`action.yml` uses `docker://ghcr.io/tools-cx-app/telegram-upload-bot:v0.3.0`.
 The image contains both the compiled Bot API server and the installed Python
 application. The Dockerfile checks out upstream `master` when the builder stage
 runs. A new image build can include newer Bot API and TDLib changes; a cached
 builder stage reuses the previously compiled revision. To force an upstream
 refresh, rebuild that stage without cache as described below. The published
-`v0.2.1` image changes only when it is rebuilt and pushed; upload jobs only pull
+`v0.3.0` image changes only when it is rebuilt and pushed; upload jobs only pull
 that prebuilt image. Python source changes also require publishing an updated
 image; use a new project version and action image tag for a new release.
 
@@ -252,20 +255,15 @@ To bootstrap the current version:
    can then select the branch containing these changes.
 2. Run **Publish action image**. It tests Python, builds with a GitHub Actions
    layer cache, checks the compiled binary and installed package, then pushes
-   `v0.2.1` and a `sha-<commit>` image tag to GHCR. That SHA identifies this
+   `v0.3.0` and a `sha-<commit>` image tag to GHCR. That SHA identifies this
    action repository's commit, not the upstream Bot API revision. The workflow's
    `GITHUB_TOKEN` has `packages: write`; no separate registry secret is needed.
 3. In the GHCR package settings, set package visibility to **Public** and verify
-   `docker pull ghcr.io/tools-cx-app/telegram-upload-bot:v0.2.1` works without login.
+   `docker pull ghcr.io/tools-cx-app/telegram-upload-bot:v0.3.0` works without login.
    New packages can be private even when the source repository is public.
-4. Publish/use the matching Git tag `v0.2.1`. Pushing a `v*` tag also triggers the
+4. Publish/use the matching Git tag `v0.3.0`. Pushing a `v*` tag also triggers the
    publishing workflow. When triggered by a tag, wait for publishing to succeed
    before consuming that action version.
-
-For the `v0.2.1` runtime metadata fix, publish the new image before rerunning
-an upload workflow. Updating only `action.yml` removes the manifest-loading
-error, but the previous image does not read the native runner run-number and
-run-ID variables.
 
 For later releases, bump the version in `pyproject.toml`, update the image tag in
 `action.yml`, and refresh `poetry.lock`. Then publish the matching Git tag. The
@@ -288,7 +286,7 @@ by `action.yml`, so direct Docker or Python execution must provide them explicit
 (either the same values listed above or your own application credentials):
 
 ```bash
-docker pull ghcr.io/tools-cx-app/telegram-upload-bot:v0.2.1
+docker pull ghcr.io/tools-cx-app/telegram-upload-bot:v0.3.0
 
 docker run --rm \
   -e BOT_TOKEN \
@@ -300,9 +298,10 @@ docker run --rm \
   -e UPLOAD_PATH='dist/*.zip,reports/' \
   -e TAGS=local \
   -v "$PWD:/workspace:ro" \
-  ghcr.io/tools-cx-app/telegram-upload-bot:v0.2.1
+  ghcr.io/tools-cx-app/telegram-upload-bot:v0.3.0
 ```
 
+Add `-e TOPIC_ID=42` to send the summary and any files to forum topic 42.
 Add `-e LOG_OUT=true` only for the initial cloud-to-local migration. The optional
 environment variables match the action inputs: `IS_RELEASE`, `TAGS`, `LOG_OUT`,
 `API_STARTUP_TIMEOUT`, `FOLD_THRESHOLD`, and `UPLOAD_TIMEOUT`. `UPLOAD_PATH` corresponds to `path`.

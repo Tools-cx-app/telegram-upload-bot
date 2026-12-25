@@ -89,7 +89,7 @@ class TestUploads(unittest.TestCase):
         self.path = Path(self.temp.name) / "app [test] 中文 & data.zip"
         self.path.write_bytes(b"build-data")
         self.files = [UploadFile.from_path(self.path)]
-        self.settings = configured()
+        self.settings = configured(topic_id=None)
         self.client = MagicMock()
         self.console = Console(file=io.StringIO())
 
@@ -122,10 +122,21 @@ class TestUploads(unittest.TestCase):
             post(client, self.settings, summary(self.files), self.files, self.console)
         call = transport.call_args
         self.assertEqual(call.args[1], "http://127.0.0.1:8081/bot123456:test-token/sendRichMessage")
+        self.assertNotIn("message_thread_id", call.kwargs["params"])
         payload = json.loads(call.kwargs["params"]["rich_message"])
         self.assertEqual(payload["blocks"][-1]["document"]["media"], self.path.resolve().as_uri())
         self.assertFalse(call.kwargs["files"])
         self.assertEqual(call.kwargs["timeout"][1], 1800)
+
+    def test_topic_id_routes_both_summary_and_attachments(self):
+        settings = configured(topic_id=42)
+        for files in ([], self.files):
+            with self.subTest(attachments=len(files)):
+                message = summary(files)
+                post(self.client, settings, message, files)
+                self.client.send_rich_message.assert_called_with(
+                    chat_id=settings.chat_id, message_thread_id=42, rich_message=message,
+                )
 
     def test_generated_ci_and_release_blocks_preserve_content(self):
         from bot.msg_gen import generate_msg_ci, generate_msg_release

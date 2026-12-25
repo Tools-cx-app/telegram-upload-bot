@@ -3,7 +3,7 @@
 
 from pathlib import Path
 
-from pydantic import AliasChoices, Field, SecretStr
+from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PARSING_MAX_LEN = 800
@@ -17,6 +17,7 @@ class Settings(BaseSettings):
 
     bot_token: SecretStr = SecretStr("")
     chat_id: str = ""
+    topic_id: int | None = Field(default=None, gt=0, strict=True)
     telegram_api_id: int = 0
     telegram_api_hash: SecretStr = SecretStr("")
     upload_path: str = ""
@@ -35,6 +36,18 @@ class Settings(BaseSettings):
     github_ref: str = ""
     github_workspace: Path = Field(default_factory=Path.cwd)
     github_server_url: str = "https://github.com"
+
+    @field_validator("topic_id", mode="before")
+    @classmethod
+    def normalize_topic_id(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        value = value.strip()
+        if not value:
+            return None
+        if not value.isdecimal():
+            raise ValueError("topic_id must be a positive integer")
+        return int(value)
 
     def validate_runtime(self) -> None:
         required = {

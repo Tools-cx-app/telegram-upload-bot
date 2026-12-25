@@ -23,12 +23,18 @@ class TestActionMetadata(unittest.TestCase):
         for key, value in self.action["runs"]["env"].items():
             with self.subTest(key=key):
                 for expression in re.findall(r"\$\{\{(.*?)\}\}", str(value)):
-                    match = re.fullmatch(r"\s*inputs\.([a-z0-9-]+)\s*", expression)
+                    match = re.fullmatch(r"\s*inputs\.([a-z0-9_-]+)\s*", expression)
                     self.assertIsNotNone(match, f"Unsupported Docker Action env expression: {expression}")
                     self.assertIn(match.group(1), inputs)
                 self.assertNotEqual(key, "RUN_NO")
                 self.assertNotEqual(key, "RUN_ID")
                 self.assertFalse(key.startswith("GITHUB_"), "Runner metadata must be inherited")
+
+    def test_topic_id_is_optional_and_passed_to_container(self):
+        topic = self.action["inputs"]["topic_id"]
+        self.assertFalse(topic["required"])
+        self.assertEqual(topic["default"], "")
+        self.assertEqual(self.action["runs"]["env"]["TOPIC_ID"], "${{ inputs.topic_id }}")
 
     def test_image_tag_matches_python_release(self):
         project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))

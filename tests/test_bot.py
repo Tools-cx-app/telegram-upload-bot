@@ -51,6 +51,18 @@ class TestSettings(unittest.TestCase):
         self.assertNotIn("private-api-hash", repr(settings))
         self.assertEqual(settings.redact("123456:secret private-api-hash"), "*** ***")
 
+    def test_optional_topic_id_from_environment(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(Settings().topic_id)
+            for value, expected in (("", None), ("  ", None), (" 42 ", 42)):
+                with self.subTest(value=value):
+                    os.environ["TOPIC_ID"] = value
+                    self.assertEqual(Settings().topic_id, expected)
+            for value in ("0", "-1", "1.5", "42.0", "4_2", "invalid"):
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "topic_id"):
+                    os.environ["TOPIC_ID"] = value
+                    Settings()
+
     def test_runner_native_environment_and_ci_link(self):
         with patch.dict(os.environ, {
             "GITHUB_RUN_NUMBER": "73", "GITHUB_RUN_ID": "987654321",

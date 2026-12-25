@@ -7,6 +7,10 @@ inputs:
   chat-id:
     description: Telegram chat ID or channel username (for example @my_channel)
     required: true
+  topic_id:
+    description: Telegram forum topic ID (message_thread_id) in the target chat
+    required: false
+    default: ""
   api-id:
     description: Telegram application API ID from my.telegram.org
     required: false
@@ -45,10 +49,11 @@ inputs:
     default: "1800"
 runs:
   using: docker
-  image: docker://ghcr.io/tools-cx-app/telegram-upload-bot:v0.2.1
+  image: docker://ghcr.io/tools-cx-app/telegram-upload-bot:v0.3.0
   env:
     BOT_TOKEN: ${{ inputs.bot-token }}
     CHAT_ID: ${{ inputs.chat-id }}
+    TOPIC_ID: ${{ inputs.topic_id }}
     TELEGRAM_API_ID: ${{ inputs.api-id }}
     TELEGRAM_API_HASH: ${{ inputs.api-hash }}
     IS_RELEASE: ${{ inputs.is-release }}
